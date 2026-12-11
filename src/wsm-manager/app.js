@@ -47,7 +47,7 @@ const SYSTEM_APP_IDS = new Set(SYSTEM_APPS.map((app) => app.id));
 
 const state = {
   apps: [], runtime: "unknown", setup: null, busy: new Set(), running: new Set(),
-  menuFor: null, install: null, lastJobSeen: 0, justInstalled: new Set(), glow: new Map(),
+  menuFor: null, install: null, lastJobSeen: 0, glow: new Map(),
 };
 
 async function api(path, opts = {}) {
@@ -60,22 +60,22 @@ async function api(path, opts = {}) {
 
 // ---------- status pill ----------
 const RUNTIME_COPY = {
-  ready:             { tone: "ready", text: "Ready" },
+  ready:             { tone: "ready", text: "macOS is ready" },
   waiting_for_guest: { tone: "busy",  text: "Waking up…" },
-  setup_attention:  { tone: "bad",   text: "macOS setup needs attention · save a diagnostic report in Settings" },
+  setup_attention:  { tone: "bad",   text: "macOS needs attention" },
   booting:           { tone: "busy",  text: "Waking up…" },
   starting:          { tone: "busy",  text: "Waking up…" },
-  stopping:          { tone: "busy",  text: "Going to sleep…" },
-  paused:            { tone: "idle",  text: "Resting · apps open in a few seconds" },
-  stopped:           { tone: "idle",  text: "Asleep · opening an app wakes it" },
-  crashed:           { tone: "bad",   text: "The runtime stopped unexpectedly.", action: ["Restart", restartRuntime] },
-  not_installed:     { tone: "bad",   text: "The macOS runtime isn't installed yet.", action: ["Set up now", () => (location.href = "/setup")] },
+  stopping:          { tone: "busy",  text: "Shutting down…" },
+  paused:            { tone: "idle",  text: "Paused. Apps open in seconds" },
+  stopped:           { tone: "idle",  text: "Off. Opening an app starts macOS" },
+  crashed:           { tone: "bad",   text: "macOS stopped unexpectedly", action: ["Restart", restartRuntime] },
+  not_installed:     { tone: "bad",   text: "macOS isn't installed yet", action: ["Set up now", () => (location.href = "/setup")] },
 };
 
 function renderStatus() {
-  let s = RUNTIME_COPY[state.runtime] || { tone: "idle", text: "Checking the runtime…" };
-  if (state.setup && state.setup.running) s = { tone: "busy", text: state.setup.state === "downloading" ? "Downloading macOS…" : `Installing the runtime · ${Math.round(state.setup.percent || 0)}%` };
-  if (state.runtime === "ready" && state.running.size) s = { tone: "ready", text: `Ready · ${state.running.size} open` };
+  let s = RUNTIME_COPY[state.runtime] || { tone: "idle", text: "Checking macOS…" };
+  if (state.setup && state.setup.running) s = { tone: "busy", text: state.setup.state === "downloading" ? "Downloading macOS…" : `Installing macOS, ${Math.round(state.setup.percent || 0)}%` };
+  if (state.runtime === "ready" && state.running.size) s = { tone: "ready", text: state.running.size === 1 ? "1 app open" : `${state.running.size} apps open` };
   const pill = $("status");
   pill.dataset.tone = s.tone;
   if ($("status-text").textContent !== s.text) $("status-text").textContent = s.text;
@@ -84,10 +84,17 @@ function renderStatus() {
 
   $("rt-state").textContent = s.text;
   const awake = ["ready", "waiting_for_guest", "setup_attention", "booting", "starting"].includes(state.runtime);
-  $("rt-toggle").textContent = awake ? "Sleep" : "Wake";
+  $("rt-toggle").textContent = awake ? "Pause" : state.runtime === "paused" ? "Resume" : "Start";
+  $("rt-toggle").dataset.icon = awake ? "pause" : "play";
+  $("rt-toggle").hidden = ["unknown", "not_installed", "stopping"].includes(state.runtime);
+  $("rt-stop").disabled = !awake && state.runtime !== "paused";
+  // The room takes the colour of the app that is open.
+  const open = state.apps.find((a) => state.running.has(a.name) && state.glow.has(a.id));
+  if (open) document.documentElement.style.setProperty("--room", `rgb(${state.glow.get(open.id)})`);
+  else document.documentElement.style.removeProperty("--room");
 }
 
-// ---------- icons: each tile glows in its icon's own colour ----------
+// ---------- icons and their main colour ----------
 function sampleGlow(img, id) {
   if (state.glow.has(id)) return state.glow.get(id);
   try {
@@ -101,32 +108,18 @@ function sampleGlow(img, id) {
       if (a < 200 || mx - mn < 30) continue;          // skip transparent and grey pixels
       r += d[i]; gg += d[i + 1]; b += d[i + 2]; n++;
     }
-    const v = n ? `${(r / n) | 0}, ${(gg / n) | 0}, ${(b / n) | 0}` : "80, 120, 255";
+    const v = n ? `${(r / n) | 0}, ${(gg / n) | 0}, ${(b / n) | 0}` : "74, 91, 214";
     state.glow.set(id, v);
     return v;
-  } catch { return "80, 120, 255"; }
-}
-
-function attachTilt(tile) {
-  if (reduceMotion) return;
-  const icon = tile.querySelector(".tile-icon");
-  tile.addEventListener("pointermove", (e) => {
-    const r = tile.getBoundingClientRect();
-    const x = (e.clientX - r.left) / r.width - 0.5, y = (e.clientY - r.top) / r.height - 0.5;
-    tile.style.setProperty("--ry", `${(x * 16).toFixed(1)}deg`);
-    tile.style.setProperty("--rx", `${(-y * 16).toFixed(1)}deg`);
-  });
-  tile.addEventListener("pointerleave", () => { tile.style.setProperty("--rx", "0deg"); tile.style.setProperty("--ry", "0deg"); });
-  icon.addEventListener("transitionend", () => {});
+  } catch { return ""; }
 }
 
 // ---------- shelf ----------
 function initials(name) { return (name || "?").trim().charAt(0).toUpperCase(); }
 
-function makeTile(app, i, firstPaint) {
+function makeTile(app) {
   const node = $("tile-tpl").content.firstElementChild.cloneNode(true);
   node.dataset.id = app.id;
-  if (firstPaint) node.style.setProperty("--i", i); else node.style.animation = "none";
   node.querySelector(".tile-name").textContent = app.name;
   node.title = `${app.name} ${app.version || ""}`.trim();
   const img = node.querySelector("img");
@@ -136,7 +129,7 @@ function makeTile(app, i, firstPaint) {
     img.hidden = false;
     node.querySelector(".fallback-icon")?.remove();
     delete node.dataset.iconRetry;
-    node.style.setProperty("--glow", sampleGlow(img, app.id));
+    sampleGlow(img, app.id);
   };
   img.onerror = () => {
     if (node.querySelector(".fallback-icon")) return;
@@ -145,11 +138,8 @@ function makeTile(app, i, firstPaint) {
     img.hidden = true; img.after(f);
     node.dataset.iconRetry = String(Date.now() + 30000);
   };
-  if (state.glow.has(app.id)) node.style.setProperty("--glow", state.glow.get(app.id));
-  if (state.justInstalled.has(app.id)) { node.classList.add("pop"); state.justInstalled.delete(app.id); }
   node.addEventListener("click", () => app.builtin ? addBuiltin(app) : openApp(app));
   node.addEventListener("contextmenu", (e) => { e.preventDefault(); if (!app.builtin) showMenu(e.clientX, e.clientY, app); });
-  attachTilt(node);
   return node;
 }
 
@@ -191,14 +181,13 @@ function renderApps() {
   $("count").textContent = state.apps.length;
 
   // Keyed update: tiles stay put (no re-entrance animation) when only their state changes.
-  const firstPaint = !shelf.dataset.painted; shelf.dataset.painted = "1";
   const libraryApps = state.apps.filter((app) => !SYSTEM_APP_IDS.has(app.id));
   const keep = new Set(libraryApps.map((a) => a.id));
   shelf.querySelectorAll(".tile[data-id]").forEach((n) => { if (!keep.has(n.dataset.id)) n.remove(); });
-  libraryApps.forEach((app, i) => {
+  libraryApps.forEach((app) => {
     let node = shelf.querySelector(`.tile[data-id="${CSS.escape(app.id)}"]`);
     if (!node) {
-      node = makeTile(app, i, firstPaint);
+      node = makeTile(app);
       const inst = shelf.querySelector(".tile.installing");
       shelf.insertBefore(node, inst);
     }
@@ -218,7 +207,7 @@ function renderApps() {
       s = document.createElement("button");
       s.className = "tile suggest-tile";
       s.dataset.builtin = b.id;
-      s.innerHTML = `<span class="tile-icon">${b.icon}</span><span class="tile-name"></span><span class="tile-note">Built into macOS · Add</span>`;
+      s.innerHTML = `<span class="tile-icon">${b.icon}</span><span class="tile-name"></span><span class="tile-note">Add from macOS</span>`;
       s.querySelector(".tile-name").textContent = b.name;
       s.title = `Add ${b.name} to your apps`;
       s.onclick = () => addBuiltin(b);
@@ -231,9 +220,8 @@ function renderApps() {
   if (!add) {
     add = document.createElement("button");
     add.className = "tile add-tile";
-    add.style.setProperty("--i", state.apps.length);
     add.innerHTML = `<span class="tile-icon"><span class="add-box"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span></span>
-                     <span class="tile-name">Add app</span><span class="tile-note">or drop a file</span>`;
+                     <span class="tile-name">Install app</span><span class="tile-note">or drop a file here</span>`;
     add.onclick = addApp;
   }
   tail.push(add);
@@ -245,6 +233,7 @@ function renderApps() {
     if (n.parentNode !== shelf || n.nextSibling !== anchor) shelf.insertBefore(n, anchor);
     anchor = n;
   }
+  applySearch();
 }
 
 function renderSystemApps(shelf) {
@@ -266,7 +255,6 @@ function renderSystemApps(shelf) {
       folder.querySelector(".folder-preview").appendChild(mini);
     }
     folder.onclick = () => $("system-apps").showModal();
-    attachTilt(folder);
     shelf.appendChild(folder);
   }
   for (const app of SYSTEM_APPS) {
@@ -276,7 +264,7 @@ function renderSystemApps(shelf) {
     // Replace the initial shortcut once its real icon and launch entry arrive.
     if (tile && tile.dataset.registered !== String(!!registered)) { tile.remove(); tile = null; }
     if (!tile) {
-      tile = makeTile(visible, 0, false);
+      tile = makeTile(visible);
       tile.dataset.registered = String(!!registered);
       $("system-apps-grid").appendChild(tile);
     }
@@ -386,7 +374,6 @@ async function pollInstall() {
     else if (s.done && s.job !== state.lastJobSeen && (wasRunning || state.lastJobSeen)) {
       state.install = null;
       if (s.ok) {
-        s.apps.forEach((a) => { state.justInstalled.add(a.id); });
         const names = s.apps.map((a) => a.name).join(", ");
         if (s.opens === false) {
           // Picked up by itself (an App Store download): it's in the library and Start menu now.
@@ -462,6 +449,7 @@ $("menu").addEventListener("click", async (e) => {
   if (!app) return;
   if (act === "open") openApp(app);
   if (act === "remove") {
+    if (!await ask(`Uninstall ${app.name}?`, app.id.startsWith("com.apple.") ? "It leaves this library and the Start menu. It stays in macOS." : "The app is deleted from macOS. Documents you made with it stay.", "Uninstall", true)) return;
     const tile = document.querySelector(`.tile[data-id="${CSS.escape(app.id)}"]`);
     if (tile && !reduceMotion) {
       tile.animate([{ opacity: 1, transform: "scale(1)" }, { opacity: 0, transform: "scale(.6)", filter: "blur(4px)" }],
@@ -476,12 +464,47 @@ $("menu").addEventListener("click", async (e) => {
 document.addEventListener("click", (e) => { if (!$("menu").contains(e.target)) hideMenu(); });
 
 // ---------- settings ----------
+// One section at a time; its data is asked for when it is shown.
+let section = "general";
+function showSection(name) {
+  section = name;
+  document.querySelectorAll("[role=tab]").forEach((t) => {
+    const on = t.dataset.section === name;
+    t.setAttribute("aria-selected", String(on)); t.tabIndex = on ? 0 : -1;
+    $(`sec-${t.dataset.section}`).hidden = !on;
+  });
+  if (name === "devices") refreshUsbDevices();
+  if (name === "network") checkNetwork();
+}
+document.querySelectorAll("[role=tab]").forEach((t, i, all) => {
+  t.onclick = () => showSection(t.dataset.section);
+  t.onkeydown = (e) => {
+    const step = { ArrowDown: 1, ArrowUp: -1, ArrowRight: 1, ArrowLeft: -1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const next = all[(i + step + all.length) % all.length];
+    showSection(next.dataset.section); next.focus();
+  };
+});
+document.querySelectorAll("[data-open]").forEach((b) => (b.onclick = () => { section = b.dataset.open; setSettings(true); }));
+
+// A question in WSM's own look; true when the named action was chosen.
+function ask(title, text, action, danger = false) {
+  $("ask-yes").dataset.icon = { "Shut down": "power", "Restart macOS": "refresh", Connect: "link", Update: "download" }[action] || (danger ? "trash" : "check");
+  const d = $("ask");
+  $("ask-title").textContent = title; $("ask-text").textContent = text;
+  $("ask-yes").textContent = action; $("ask-yes").classList.toggle("danger", danger);
+  d.returnValue = "no";
+  return new Promise((done) => { d.onclose = () => done(d.returnValue === "yes"); d.showModal(); $("ask-no").focus(); });
+}
+
 function setSettings(open) {
   $("settings").classList.toggle("open", open);
   $("settings").setAttribute("aria-hidden", String(!open));
   $("scrim").hidden = !open;
   requestAnimationFrame(() => $("scrim").classList.toggle("show", open));
-  if (open) { $("close-settings").focus(); refreshAutoStart(); refreshUsbDevices(); refreshResources().then(refreshDisplay); refreshGraphics(); refreshDesktop(); refreshUpdate(); refreshIdleShutdown(); refreshStartMenuFolder(); refreshUiScale(); }
+  $("settings").inert = !open; $("stage").inert = open;
+  if (open) { showSection(section); $(`tab-${section}`).focus(); refreshAutoStart(); refreshResources().then(refreshDisplay); refreshGraphics(); refreshDesktop(); refreshUpdate(); refreshIdleShutdown(); refreshStartMenuFolder(); refreshUiScale(); }
   else {
     $("runtime-password").value = ""; $("runtime-password").type = "password";
     $("show-runtime-password").textContent = "Show";
@@ -489,10 +512,10 @@ function setSettings(open) {
     $("password-change-form").hidden = true; $("password-message").textContent = "";
   }
 }
-$("open-settings").onclick = () => setSettings(true);
+$("open-settings").onclick = () => { section = "general"; setSettings(true); };
 $("close-settings").onclick = () => setSettings(false);
 $("scrim").onclick = () => setSettings(false);
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") { hideMenu(); setSettings(false); } });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !document.querySelector("dialog[open]")) { hideMenu(); setSettings(false); } });
 
 async function restartRuntime() {
   await api("/api/vm/start", { method: "POST" });
@@ -504,9 +527,9 @@ $("rt-toggle").onclick = async () => {
   refreshRuntime();
 };
 $("rt-stop").onclick = async () => {
-  if (!confirm("Shut down macOS? Open Mac apps will close.")) return;
+  if (!await ask("Shut down macOS?", "Open Mac apps close. Save your work in them first.", "Shut down")) return;
   const r = await api("/api/vm/stop", { method: "POST" });
-  if (!r.ok) toast(r.error || "Couldn't shut down the runtime.", "bad");
+  if (!r.ok) toast(r.error || "Couldn't shut down macOS.", "bad");
   refreshRuntime();
 };
 // ---------- runtime resources (memory, CPU cores) ----------
@@ -547,9 +570,9 @@ $("res-apply").onclick = async () => {
   let r;
   try { r = await api("/api/settings/resources", { method: "POST", body: `${$("res-cpus").value} ${$("res-memory").value}` }); }
   catch { r = { ok: false }; }
-  if (!r.ok) { toast(r.error || "Couldn't change the runtime's resources.", "bad"); await refreshResources(); return; }
+  if (!r.ok) { toast(r.error || "Couldn't change the memory and cores.", "bad"); await refreshResources(); return; }
   await refreshResources();
-  if (r.restart_needed && confirm("Restart macOS now to use the new resources? Open Mac apps will close.")) {
+  if (r.restart_needed && await ask("Restart macOS now?", "The new memory and cores apply after a restart. Open Mac apps close.", "Restart macOS")) {
     const s = await api("/api/vm/stop", { method: "POST" });
     if (s.ok) await api("/api/vm/start", { method: "POST" });
     refreshRuntime();
@@ -588,7 +611,7 @@ async function refreshDesktop() {
 async function setDesktop(mode) {
   if (!desktopLoaded) return;
   if (mode !== desktopLoaded.mode && desktopLoaded.running &&
-      !confirm("Restart macOS now to change how it's shown? Open Mac apps will close.")) return;
+      !await ask("Restart macOS now?", "Changing how macOS is shown needs a restart. Open Mac apps close.", "Restart macOS")) return;
   let r;
   try { r = await api("/api/desktop", { method: "POST", body: mode }); }
   catch { r = { ok: false }; }
@@ -639,7 +662,7 @@ $("display-apply").onclick = async () => {
   catch { r = { ok: false }; }
   if (!r.ok) { toast(r.error || "Couldn't change the Mac screen size.", "bad"); await refreshDisplay(); return; }
   await refreshDisplay();
-  if (r.restart_needed && confirm("Restart macOS now to use the new screen size? Open Mac apps will close.")) {
+  if (r.restart_needed && await ask("Restart macOS now?", "The new screen size applies after a restart. Open Mac apps close.", "Restart macOS")) {
     const s = await api("/api/vm/stop", { method: "POST" });
     if (s.ok) await api("/api/vm/start", { method: "POST" });
     refreshRuntime();
@@ -686,9 +709,9 @@ $("graphics-toggle").onclick = async () => {
   if (!graphicsLoaded) return;
   const want = graphicsLoaded.mode === "reims-vgpu" ? "vmware-svga" : "reims-vgpu";
   const msg = want === "vmware-svga"
-    ? "Switch to compatible graphics?\n\nmacOS restarts and open Mac apps close. Apps draw without the GPU: slower, and 3D, maps and WebGL may not show."
-    : "Turn GPU acceleration back on?\n\nmacOS restarts and open Mac apps close.";
-  if (!confirm(msg)) return;
+    ? ["Use compatible graphics?", "macOS restarts and open Mac apps close. Apps draw without the GPU: slower, and 3D, maps and WebGL may not show.", "Use compatible graphics"]
+    : ["Use GPU acceleration?", "macOS restarts and open Mac apps close.", "Use GPU acceleration"];
+  if (!await ask(...msg)) return;
   const b = $("graphics-toggle"); b.disabled = true;
   let r;
   try { r = await api("/api/settings/graphics", { method: "POST", body: JSON.stringify({ mode: want }) }); }
@@ -720,7 +743,7 @@ async function refreshUpdate() {
 }
 $("update-action").onclick = async () => {
   if (updateState?.available) {
-    if (!confirm(`Install WSM ${updateState.latest} now? macOS shuts down and WSM closes during the update. Save your work in Mac apps first.`)) return;
+    if (!await ask(`Update to WSM ${updateState.latest}?`, "macOS shuts down and WSM closes during the update. Save your work in Mac apps first.", "Update")) return;
     $("update-action").disabled = true;
     const r = await api("/api/update/install", { method: "POST" });
     if (!r.ok) toast(r.error || "The update couldn't be started.", "bad");
@@ -807,36 +830,114 @@ $("auto-start-toggle").onclick = async () => {
   } catch { toast("Couldn't change startup settings.", "bad"); }
   finally { b.disabled = false; }
 };
+const DEVICE_KINDS = {
+  camera: "Camera", apple: "Apple device", bluetooth: "Bluetooth adapter", storage: "USB drive", audio: "USB sound device", smartcard: "Smart card reader",
+  printer: "Printer", network: "USB network adapter", serial: "Serial device", controller: "Controller or security key", other: "USB device",
+};
+const DEVICE_ICONS = { camera: "camera", apple: "phone", bluetooth: "bluetooth", storage: "disk", audio: "audio", smartcard: "card", printer: "printer", network: "globe", serial: "plug", controller: "controller" };
+let usbTimer = null, usbShown = "";
 async function refreshUsbDevices() {
+  clearTimeout(usbTimer);
   const list = $("usb-devices");
-  list.textContent = "Looking for Apple USB devices…";
-  try {
-    const r = await api("/api/usb/devices");
-    if (!r.ok) { list.textContent = r.error || "USB support is unavailable."; return; }
-    list.replaceChildren();
-    if (!r.devices.length) { list.textContent = "No iPhone, iPad or USB Bluetooth adapter found."; return; }
-    for (const d of r.devices) {
-      const row = document.createElement("div"); row.className = "row";
-      const name = document.createElement("span");
-      const hex = (n) => (n ?? 0x05ac).toString(16).padStart(4, "0");
-      name.textContent = `${d.kind === "bluetooth" ? "Bluetooth adapter" : d.auto ? "iPhone or iPad" : "Apple device"} · ${hex(d.vendor)}:${hex(d.product)}${d.attached ? " · in macOS" : ""}`;
-      const button = document.createElement("button"); button.className = "btn";
-      button.textContent = d.attached ? "Disconnect" : "Connect";
-      button.onclick = async () => {
-        button.disabled = true;
-        try {
-          const result = await api(d.attached ? "/api/usb/detach" : "/api/usb/attach", {
-            method: "POST", body: `${d.bus} ${d.address} ${d.product} ${d.vendor ?? 1452}`
-          });
-          if (!result.ok) toast(result.error || "Couldn't change USB connection.", "bad");
-        } catch { toast("Couldn't change USB connection.", "bad"); }
-        await refreshUsbDevices();
-      };
-      row.append(name, button); list.appendChild(row);
-    }
-  } catch { list.textContent = "Couldn't list USB devices."; }
+  const say = (text) => { usbShown = ""; const p = document.createElement("div"); p.className = "row"; p.textContent = text; list.replaceChildren(p); };
+  if (!list.children.length) say("Looking for devices…");
+  let r;
+  try { r = await api("/api/usb/devices"); } catch { r = { ok: false, error: "WSM's background service isn't responding. Close and reopen WSM." }; }
+  if (section === "devices" && $("settings").classList.contains("open")) usbTimer = setTimeout(refreshUsbDevices, 3000);
+  if (!r.ok) { say(r.error || "USB devices can't be listed. Restart WSM."); return; }
+  $("usbdk-note").hidden = r.usbdk !== false || !r.devices.some((d) => d.kind !== "camera");
+  const now = JSON.stringify(r);
+  if (now === usbShown) return;                 // nothing new: keep the buttons as they are
+  if (!r.devices.length) { say("Nothing to connect. Plug in a USB device or camera."); return; }
+  list.replaceChildren(...r.devices.map((d) => deviceRow(d, r.running)));
+  usbShown = now;
 }
-$("usb-refresh").onclick = refreshUsbDevices;
+function deviceRow(d, running) {
+  const row = document.createElement("div"); row.className = "row";
+  const text = document.createElement("div"), name = document.createElement("div"), sub = document.createElement("div");
+  const kind = d.auto ? "iPhone or iPad" : DEVICE_KINDS[d.kind] || DEVICE_KINDS.other;
+  name.className = "row-title"; name.textContent = (d.name || kind).replace(/_/g, " ");
+  name.dataset.icon = DEVICE_ICONS[d.kind] || "usb";
+  sub.className = "row-sub" + (d.error ? " problem" : "");
+  sub.textContent = d.error || kind + (d.attached ? ", connected to macOS" : d.remembered ? ", connects when macOS starts" : "");
+  text.append(name, sub);
+  const button = document.createElement("button"); button.className = "btn";
+  button.textContent = d.attached ? "Disconnect" : "Connect"; button.dataset.icon = d.attached ? "unlink" : "link";
+  button.setAttribute("aria-label", `${button.textContent} ${name.textContent}`);
+  button.disabled = !running && !d.attached;
+  if (button.disabled) button.title = "Start macOS first";
+  button.onclick = async () => {
+    if (d.kind === "storage" && !d.attached &&
+        !await ask(`Connect ${name.textContent} to macOS?`, "Windows lets go of the drive. Close its files in Windows first. Disconnect it here to get it back.", "Connect")) return;
+    button.disabled = true;
+    try {
+      const result = await api(d.attached ? "/api/usb/detach" : "/api/usb/attach", { method: "POST", body: `${d.bus} ${d.address} ${d.product} ${d.vendor ?? 1452}` });
+      if (!result.ok) toast(result.error || `Couldn't ${d.attached ? "disconnect" : "connect"} ${name.textContent}.`, "bad");
+    } catch { toast("WSM's background service isn't responding. Close and reopen WSM.", "bad"); }
+    usbShown = "";
+    refreshUsbDevices();
+  };
+  row.append(text, button);
+  return row;
+}
+
+// ---------- Network: what macOS itself sees ----------
+let netAsk = 0;
+async function checkNetwork(repair = false) {
+  const turn = ++netAsk, rows = $("net-rows"), sum = $("net-summary");
+  const buttons = [$("net-check"), $("net-repair")];
+  buttons.forEach((b) => (b.disabled = true));
+  sum.textContent = repair ? "Repairing the connection. This takes up to half a minute." : "Asking macOS…";
+  let n;
+  try { n = await api(repair ? "/api/network/repair" : "/api/network", repair ? { method: "POST" } : {}); }
+  catch { n = { ok: false, error: "WSM's background service isn't responding. Close and reopen WSM." }; }
+  if (turn !== netAsk) return;
+  $("net-check").disabled = false; $("net-repair").disabled = !n.ok;
+  if (!n.ok) { sum.textContent = n.error || "macOS didn't answer. Try again in a moment."; rows.replaceChildren(); return; }
+  const late = Math.abs(n.clock_behind_s) > 60, share = n.share === "mounted" || !n.share_wanted;
+  sum.textContent = !n.windows_internet && !n.internet ? "Windows has no internet connection, so macOS has none either."
+    : !n.internet ? "Windows is online but macOS isn't. Repair the connection."
+    : !share ? "macOS is online, but your Windows drives aren't connected. Repair the connection."
+    : "macOS is online. It uses the connection of Windows, VPN included.";
+  const row = (icon, title, value, tone = "") => {
+    const r = document.createElement("div"); r.className = "row";
+    const a = document.createElement("div"), b = document.createElement("div");
+    a.className = "row-title"; a.dataset.icon = icon; a.textContent = title; b.className = `row-value ${tone}`; b.textContent = value;
+    r.append(a, b); return r;
+  };
+  rows.replaceChildren(
+    row("globe", "Internet", n.internet ? "Connected" : "Not connected", n.internet ? "ok" : "bad"),
+    row("pin", "Address", n.address ? `${n.address}, through ${n.gateway || "no gateway"}` : "None", n.address ? "" : "bad"),
+    row("search", "Finding a site", n.dns_ms >= 0 ? `${n.dns_ms} ms` : "Failed", n.dns_ms >= 0 ? "" : "bad"),
+    row("speed", "Connecting to it", n.connect_ms >= 0 ? `${n.connect_ms} ms` : "Failed", n.connect_ms >= 0 ? "" : "bad"),
+    row("disk", "Windows drives", !n.share_wanted ? "Turned off" : n.share === "mounted" ? "Connected" : "Not connected", share ? "" : "bad"),
+    row("clock", "Clock", late ? `${Math.abs(n.clock_behind_s)} s ${n.clock_behind_s > 0 ? "behind" : "ahead of"} Windows` : "Matches Windows", late ? "bad" : ""),
+  );
+  if (repair) toast(n.internet && share ? "Connection repaired." : "Still not connected. Restart macOS, then check again.", n.internet && share ? "ok" : "bad");
+}
+$("net-check").onclick = () => checkNetwork();
+$("net-repair").onclick = () => checkNetwork(true);
+
+// ---------- search ----------
+function applySearch() {
+  const q = $("search").value.trim().toLowerCase();
+  let shown = 0;
+  $("shelf").querySelectorAll(".tile").forEach((t) => {
+    const inFolder = t.classList.contains("system-folder") && SYSTEM_APPS.some((a) => a.name.toLowerCase().includes(q));
+    const hit = !q || inFolder || (!t.classList.contains("add-tile") && t.querySelector(".tile-name").textContent.toLowerCase().includes(q));
+    t.hidden = !hit; if (hit) shown++;
+  });
+  $("system-apps-grid").querySelectorAll(".tile").forEach((t) => (t.hidden = !!q && !t.querySelector(".tile-name").textContent.toLowerCase().includes(q)));
+  $("no-match").hidden = shown > 0;
+  $("no-match").textContent = `No app called "${$("search").value.trim()}". Install it, or check the spelling.`;
+}
+$("search").oninput = applySearch;
+$("search").onkeydown = (e) => {
+  if (e.key === "Escape") { $("search").value = ""; applySearch(); }
+  if (e.key === "Enter") $("shelf").querySelector(".tile:not([hidden])")?.click();
+};
+document.addEventListener("keydown", (e) => { if (e.ctrlKey && e.key === "f" && !$("stage").inert) { e.preventDefault(); $("search").focus(); } });
+$("usb-refresh").onclick = () => refreshUsbDevices();
 $("open-shared").onclick = async () => {
   const r = await api("/api/fs/open", { method: "POST" });
   if (r.ok === false) toast(r.error || "Couldn't open Finder.", "bad");
@@ -892,6 +993,8 @@ async function refreshRuntime() {
       $("rt-mem").textContent = used
         ? `${(used / 1024).toFixed(1)} GB in use of ${(vm.ram_mb / 1024).toFixed(0)} GB`
         : `Up to ${(vm.ram_mb / 1024).toFixed(0)} GB while Mac apps are open`;
+      $("dock-mem").hidden = !used;
+      $("dock-mem-text").textContent = `${(used / 1024).toFixed(1)} / ${(vm.ram_mb / 1024).toFixed(0)} GB`;
       $("rt-meter").style.width = `${Math.min(100, (used / vm.ram_mb) * 100).toFixed(0)}%`;
     }
   } catch { state.runtime = "unknown"; }
@@ -905,8 +1008,8 @@ async function checkStorage() {
   if (!s || !s.drive) return;
   $("storage-row").hidden = false;
   $("storage-note").textContent = s.slow
-    ? `The runtime is on a hard disk (${s.drive}). Mac apps start much faster from an SSD.`
-    : `The runtime is on ${s.drive}${s.bus === "nvme" ? " (NVMe SSD)" : s.bus === "usb" ? " (USB drive)" : ""}.`;
+    ? `macOS is on a hard disk (${s.drive}). Mac apps start much faster from an SSD.`
+    : `macOS is on ${s.drive}${s.bus === "nvme" ? " (NVMe SSD)" : s.bus === "usb" ? " (USB drive)" : ""}.`;
   let seen = false; try { seen = sessionStorage.getItem("wsm-slow-disk") === "1"; } catch {}
   if (s.slow && !seen) {
     toast(`Mac apps are on a hard disk (${s.drive}), so they'll start slowly. An SSD makes them start in seconds.`);
@@ -961,8 +1064,8 @@ async function checkMacos27() {
   if (last.error) note.textContent += ` (${last.error})`;
 }
 $("remove-macos26").onclick = async () => {
-  if (!confirm("Remove macOS 26?\n\nFiles you kept in macOS 26 are deleted, and you can't start macOS 26 again without reinstalling. " +
-               "macOS 27, its apps and files stay, and so does Recovery.")) return;
+  if (!await ask("Remove macOS 26?", "Files you kept in macOS 26 are deleted, and you can't start macOS 26 again without reinstalling. " +
+               "macOS 27, its apps and files stay, and so does Recovery.", "Remove macOS 26", true)) return;
   const r = await api("/api/macos27/remove-26", { method: "POST", body: JSON.stringify({ confirm: true }) }).catch(() => null);
   if (!r || !r.ok) { toast((r && r.error) || "Couldn't start removing macOS 26.", "bad"); return; }
   toast("Removing macOS 26…", "ok");
@@ -1003,11 +1106,11 @@ async function checkMacos27Build() {
 }
 $("macos27-license-link").onclick = (e) => { e.preventDefault(); api("/api/macos27/license", { method: "POST" }).catch(() => null); };
 $("macos27-build").onclick = async () => {
-  if (!confirm("Build macOS 27?\n\nWSM downloads Apple's macOS 27.2 (27 GB) and Liberator inside macOS 26 and builds macOS 27 next to it. " +
+  if (!await ask("Build macOS 27?", "WSM downloads Apple's macOS 27.2 (27 GB) and Liberator inside macOS 26 and builds macOS 27 next to it. " +
                "It takes a few hours; macOS restarts a few times and Mac apps are slow meanwhile. macOS 27 needs GPU acceleration.\n\n" +
-               "macOS 26 and its files stay. If the build stops, macOS 26 keeps working.")) return;
-  if (!confirm("Liberator is made by nullmoth and is free for noncommercial use only (PolyForm Noncommercial License 1.0.0). " +
-               "WSM downloads it from its official release and checks it.\n\nDo you accept Liberator's license?")) return;
+               "macOS 26 and its files stay. If the build stops, macOS 26 keeps working.", "Continue")) return;
+  if (!await ask("Accept Liberator's license?", "Liberator is made by nullmoth and is free for noncommercial use only (PolyForm Noncommercial License 1.0.0). " +
+               "WSM downloads it from its official release and checks it.", "Accept and build")) return;
   const r = await api("/api/macos27/build", { method: "POST", body: JSON.stringify({ confirm: true, license: true }) }).catch(() => null);
   if (!r || !r.ok) { toast((r && r.error) || "Couldn't start building macOS 27.", "bad"); return; }
   toast("Building macOS 27…", "ok");
@@ -1027,4 +1130,6 @@ setInterval(refreshRuntime, 2500);
 setInterval(refreshApps, 10000);
 
 // Deep link: WsmManager.exe --settings opens straight to Settings.
+const SECTION_LINKS = ["devices", "network", "updates", "help"];
 if (location.hash === "#settings") setSettings(true);
+if (SECTION_LINKS.includes(location.hash.slice(1))) { section = location.hash.slice(1); setSettings(true); }

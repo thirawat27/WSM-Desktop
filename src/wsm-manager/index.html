@@ -4,88 +4,97 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>WSM</title>
+  <link rel="stylesheet" href="/ui/icons.css" />
   <link rel="stylesheet" href="/ui/styles.css" />
 </head>
 <body>
-  <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
-
-  <main class="well" id="library" aria-labelledby="lib-title">
-    <header class="lib-head">
-      <div class="brand">
-        <img class="brand-mark" src="/ui/wsm.png" alt="" />
-        <div>
-          <h1 id="lib-title">Mac apps <span class="count" id="count" hidden></span></h1>
-          <p class="pill" id="status" role="status" aria-live="polite">
-            <span class="orb" aria-hidden="true"></span>
-            <span id="status-text">Checking the runtime…</span>
-            <button class="link" id="status-action" hidden></button>
-          </p>
-        </div>
-      </div>
-      <div class="lib-actions">
-        <button class="btn primary" id="add-app">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
-          Install app
-        </button>
-        <button class="btn" id="open-desktop" hidden>Mac desktop</button>
-        <button class="icon-btn" id="open-settings" aria-label="Settings" title="Settings">
-          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="2.6"/><path d="M10 2.5v2M10 15.5v2M17.5 10h-2M4.5 10h-2M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4M15.3 15.3l-1.4-1.4M6.1 6.1L4.7 4.7"/></svg>
-        </button>
-      </div>
-    </header>
-
-    <section class="shelf" id="shelf" aria-label="Installed apps"></section>
-
-    <section class="empty" id="empty" hidden>
-      <div class="stack" aria-hidden="true">
-        <span></span>
-        <span><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span>
-        <span></span>
-      </div>
-      <h2>Bring your first Mac app</h2>
-      <p>Drop a <kbd>.dmg</kbd>, <kbd>.pkg</kbd>, <kbd>.zip</kbd> or <kbd>.app</kbd> here, or double-click one in File Explorer. It lands on your Desktop and in Start, and opens in its own window.</p>
-      <button class="btn primary" id="empty-add">Choose a file</button>
-    </section>
-  </main>
-
-  <div class="drop" aria-hidden="true">
-    <div class="drop-card">
-      <div class="arrow"><svg viewBox="0 0 24 24"><path d="M12 4v13M6 11l6 6 6-6M5 20h14"/></svg></div>
-      <b>Drop to install</b>
-      <span>.dmg, .pkg, .zip or .app</span>
-    </div>
-  </div>
-
-  <div class="scrim" id="scrim" hidden></div>
-  <dialog id="system-apps" class="system-apps-dialog" aria-labelledby="system-apps-title">
-    <header><h2 id="system-apps-title">System Apps</h2><form method="dialog"><button class="icon-btn" aria-label="Close System Apps">✕</button></form></header>
-    <section id="system-apps-grid" class="shelf" aria-label="System applications"></section>
-  </dialog>
-  <aside class="settings" id="settings" aria-labelledby="settings-title" aria-hidden="true">
-    <header class="settings-head">
-      <h2 id="settings-title">Settings</h2>
-      <button class="icon-btn" id="close-settings" aria-label="Close settings">
-        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+  <div id="stage">
+    <header class="topbar glass">
+      <img class="brand-mark" src="/ui/wsm.png" alt="" />
+      <h1 id="lib-title">Mac apps</h1>
+      <span class="count" id="count" hidden></span>
+      <label class="search">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2L13.5 13.5"/></svg>
+        <input id="search" type="search" placeholder="Find an app" aria-label="Find an app" autocomplete="off" spellcheck="false" />
+      </label>
+      <button class="btn primary" id="add-app" data-icon="plus">
+        Install app
       </button>
     </header>
 
+    <main class="library" id="library" aria-labelledby="lib-title">
+      <section class="shelf" id="shelf" aria-label="Installed apps"></section>
+      <p class="no-match" id="no-match" hidden></p>
+      <section class="empty" id="empty" hidden>
+        <h2>Bring your first Mac app</h2>
+        <p>Drop a .dmg, .pkg, .zip or .app here, or double-click one in File Explorer.</p>
+        <button class="btn primary" id="empty-add" data-icon="file">Choose a file</button>
+      </section>
+    </main>
+
+    <!-- The dock: macOS's state and what you do with macOS itself. -->
+    <div class="dock glass" role="toolbar" aria-label="macOS">
+      <div class="dock-state" id="status" role="status" aria-live="polite">
+        <span class="orb" aria-hidden="true"></span>
+        <span id="status-text">Checking macOS…</span>
+        <button class="link" id="status-action" hidden></button>
+      </div>
+      <div class="dock-mem" id="dock-mem" title="Memory macOS is using" hidden>
+        <span class="data" id="dock-mem-text"></span>
+        <span class="meter" aria-hidden="true"><i id="rt-meter"></i></span>
+      </div>
+      <button class="dock-btn" id="rt-toggle" data-icon="pause" hidden>Pause</button>
+      <span class="dock-sep" aria-hidden="true"></span>
+      <button class="dock-btn" id="open-desktop" data-icon="desktop" hidden>Mac desktop</button>
+      <button class="dock-btn" data-open="devices" data-icon="usb">Devices</button>
+      <button class="dock-btn" data-open="network" data-icon="globe">Network</button>
+      <button class="dock-btn" id="open-settings" data-icon="sliders">Settings</button>
+    </div>
+  </div>
+
+  <div class="drop" aria-hidden="true">
+    <div class="drop-card glass"><b>Drop to install</b><span>.dmg, .pkg, .zip or .app</span></div>
+  </div>
+
+  <dialog id="system-apps" class="sheet glass system-apps-dialog" aria-labelledby="system-apps-title">
+    <header class="sheet-head">
+      <h2 id="system-apps-title">System Apps</h2>
+      <form method="dialog"><button class="icon-btn" aria-label="Close System Apps"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></form>
+    </header>
+    <section id="system-apps-grid" class="shelf" aria-label="System applications"></section>
+  </dialog>
+
+  <div class="scrim" id="scrim" hidden></div>
+  <aside class="settings glass" id="settings" role="dialog" aria-modal="true" aria-labelledby="settings-title" aria-hidden="true" inert>
+    <nav class="settings-nav" role="tablist" aria-orientation="vertical" aria-label="Settings">
+      <h2 id="settings-title">Settings</h2>
+      <button role="tab" id="tab-general" data-icon="grid" data-section="general" aria-controls="sec-general">General</button>
+      <button role="tab" id="tab-macos" data-icon="power" data-section="macos" aria-controls="sec-macos">macOS</button>
+      <button role="tab" id="tab-display" data-icon="desktop" data-section="display" aria-controls="sec-display">Display</button>
+      <button role="tab" id="tab-devices" data-icon="usb" data-section="devices" aria-controls="sec-devices">Devices</button>
+      <button role="tab" id="tab-network" data-icon="globe" data-section="network" aria-controls="sec-network">Network</button>
+      <button role="tab" id="tab-updates" data-icon="refresh" data-section="updates" aria-controls="sec-updates">Updates</button>
+      <button role="tab" id="tab-help" data-icon="help" data-section="help" aria-controls="sec-help">Help</button>
+    </nav>
+
     <div class="settings-body">
-      <section class="group">
-        <h3>Runtime</h3>
-        <div class="group-card">
+      <button class="icon-btn close" id="close-settings" aria-label="Close settings">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+      </button>
+
+      <section class="section" id="sec-general" role="tabpanel" aria-labelledby="tab-general">
+        <h3>General</h3>
+        <div class="rows">
           <div class="row">
-            <div>
-              <div class="row-title" id="rt-version">macOS</div>
-              <div class="row-sub" id="rt-state">—</div>
-            </div>
-            <div><button class="btn" id="rt-toggle">Sleep</button> <button class="btn" id="rt-stop">Shut down</button></div>
+            <div><div class="row-title" data-icon="power" id="t-auto">Start with Windows</div><div class="row-sub">WSM and macOS start when you sign in.</div></div>
+            <button class="switch" id="auto-start-toggle" type="button" aria-pressed="false" aria-labelledby="t-auto">Off</button>
           </div>
           <div class="row">
-            <div><div class="row-title">Start with Windows</div><div class="row-sub">Start WSM and its runtime automatically when you sign in.</div></div>
-            <button class="btn" id="auto-start-toggle" type="button" aria-pressed="false">Off</button>
+            <div><div class="row-title" data-icon="folder" id="t-folder">Start menu folder</div><div class="row-sub">Keeps Mac apps together in "WSM Apps" instead of next to Windows apps. Search finds them either way.</div></div>
+            <button class="switch" id="start-menu-folder-toggle" type="button" aria-pressed="false" aria-labelledby="t-folder">Off</button>
           </div>
           <div class="row">
-            <div><div class="row-title">Mac app size</div><div class="row-sub" id="ui-scale-note">How big Mac apps and their text appear. Auto matches Windows' display scaling.</div></div>
+            <div><div class="row-title" data-icon="resize">Mac app size</div><div class="row-sub" id="ui-scale-note">How big Mac apps and their text appear.</div></div>
             <select id="ui-scale-select" aria-label="Mac app size">
               <option value="auto">Auto</option>
               <option value="100">100%</option>
@@ -97,188 +106,170 @@
             </select>
           </div>
           <div class="row">
-            <div><div class="row-title">Start menu folder</div><div class="row-sub">Put Mac apps in a "WSM Apps" folder in the Start menu instead of next to Windows apps. Search finds them either way.</div></div>
-            <button class="btn" id="start-menu-folder-toggle" type="button" aria-pressed="false">Off</button>
-          </div>
-          <div class="row">
-            <div><div class="row-title">Free memory when idle</div><div class="row-sub" id="idle-shutdown-note">Shut macOS down 10 minutes after the last Mac app closes, instead of pausing it. Gives its memory back to Windows; the next app takes longer to open.</div></div>
-            <button class="btn" id="idle-shutdown-toggle" type="button" aria-pressed="false">Off</button>
-          </div>
-          <div class="row">
-            <div>
-              <div class="row-title">Mode</div>
-              <div class="row-sub">Full compatibility runs every macOS framework. Lightweight is coming later.</div>
-            </div>
-            <div class="segmented" role="radiogroup" aria-label="Runtime">
-              <button role="radio" aria-checked="true" class="seg on">Full</button>
-              <button role="radio" aria-checked="false" class="seg" disabled title="Not available yet">Light</button>
-            </div>
-          </div>
-          <div class="row" id="storage-row" hidden>
-            <div>
-              <div class="row-title">Storage</div>
-              <div class="row-sub" id="storage-note">—</div>
-            </div>
-            <button class="btn" id="free-space" title="Gives unused space inside macOS back to Windows. Runs the next time no Mac app is open.">Free up space</button>
-          </div>
-          <div class="row" id="macos27-build-row" hidden>
-            <div>
-              <div class="row-title">macOS 27</div>
-              <div class="row-sub" id="macos27-build-note">—</div>
-              <div class="row-sub" id="macos27-build-license">Uses Liberator, free for noncommercial use: <a href="#" id="macos27-license-link">read its license</a>.</div>
-            </div>
-            <button class="btn" id="macos27-build" title="Builds macOS 27 next to this macOS 26. Takes hours; macOS restarts a few times.">Build macOS 27</button>
-          </div>
-          <div class="row" id="macos26-row" hidden>
-            <div>
-              <div class="row-title">macOS 26</div>
-              <div class="row-sub" id="macos26-note">—</div>
-            </div>
-            <button class="btn" id="remove-macos26" title="Deletes macOS 26, which macOS 27 was built from. Recovery stays.">Remove macOS 26</button>
-          </div>
-          <div class="row">
-            <div>
-              <div class="row-title">Memory</div>
-              <div class="row-sub" id="rt-mem">—</div>
-              <div class="meter" aria-hidden="true"><i id="rt-meter"></i></div>
-            </div>
-          </div>
-          <div class="row resources-row" id="resources-row" hidden>
-            <div>
-              <div class="row-title">Resources</div>
-              <div class="row-sub" id="resources-note">More memory and cores help large apps such as Xcode. macOS uses them only while it runs.</div>
-              <div class="resources-line">
-                <label>Memory <select id="res-memory" aria-label="Memory for macOS"></select></label>
-                <label>CPU cores <select id="res-cpus" aria-label="CPU cores for macOS"></select></label>
-              </div>
-            </div>
-            <button class="btn" id="res-apply" disabled>Apply</button>
-          </div>
-          <div class="row resources-row" id="desktop-row" hidden>
-            <div>
-              <div class="row-title">How to use macOS</div>
-              <div class="row-sub" id="desktop-note">Show each Mac app in its own Windows window, or macOS's whole desktop.</div>
-              <div class="resources-line">
-                <label>Mode <select id="desktop-mode" aria-label="How macOS is shown">
-                  <option value="off">Original: app windows</option>
-                  <option value="window">Full desktop in a window</option>
-                  <option value="fullscreen">Full desktop, full screen</option>
-                </select></label>
-              </div>
-            </div>
-            <button class="btn" id="desktop-apply" disabled>Apply</button>
-          </div>
-          <div class="row resources-row" id="display-row" hidden>
-            <div>
-              <div class="row-title">Mac screen</div>
-              <div class="row-sub" id="display-note">The size of macOS' screen. Mac windows can be at most this big.</div>
-              <div class="resources-line">
-                <label>Size <select id="display-size" aria-label="Mac screen size"></select></label>
-              </div>
-            </div>
-            <button class="btn" id="display-apply" disabled>Apply</button>
-          </div>
-          <div class="row" id="graphics-row" hidden>
-            <div>
-              <div class="row-title">Graphics</div>
-              <div class="row-sub" id="graphics-note">—</div>
-              <div class="row-sub" id="graphics-hint" style="margin-top:6px" hidden></div>
-            </div>
-            <button class="btn" id="graphics-toggle">Use compatible graphics</button>
+            <div><div class="row-title" data-icon="disk">Windows drives in macOS</div><div class="row-sub">Your drives are in Finder under Windows, with your Desktop, Documents and Downloads in the sidebar.</div></div>
+            <button class="btn" id="open-shared" data-icon="open">Show in Finder</button>
           </div>
         </div>
       </section>
 
-      <section class="group" id="macos-account-settings" hidden>
-        <h3>macOS account</h3>
-        <div class="group-card">
-          <div class="password-settings">
-            <div class="row-title">Runtime password</div>
-            <div class="row-sub">Use this password when a Mac app asks for authorization. WSM wakes the runtime when you change it.</div>
+      <section class="section" id="sec-macos" role="tabpanel" aria-labelledby="tab-macos" hidden>
+        <h3>macOS</h3>
+        <div class="rows">
+          <div class="row">
+            <div><div class="row-title" data-icon="window" id="rt-version">macOS</div><div class="row-sub" id="rt-state">—</div><div class="row-sub" id="rt-mem"></div></div>
+            <button class="btn" id="rt-stop" data-icon="power">Shut down</button>
+          </div>
+          <div class="row" id="resources-row" hidden>
+            <div>
+              <div class="row-title" data-icon="chip">Memory and processor</div>
+              <div class="row-sub" id="resources-note">More memory and cores help large apps such as Xcode.</div>
+              <div class="fields">
+                <label>Memory <select id="res-memory" aria-label="Memory for macOS"></select></label>
+                <label>CPU cores <select id="res-cpus" aria-label="CPU cores for macOS"></select></label>
+              </div>
+            </div>
+            <button class="btn" id="res-apply" data-icon="check" disabled>Apply</button>
+          </div>
+          <div class="row">
+            <div><div class="row-title" data-icon="moon" id="t-idle">Free memory when idle</div><div class="row-sub" id="idle-shutdown-note">Shuts macOS down 10 minutes after the last Mac app closes, instead of pausing it. Windows gets the memory back; the next app takes longer to open.</div></div>
+            <button class="switch" id="idle-shutdown-toggle" type="button" aria-pressed="false" aria-labelledby="t-idle">Off</button>
+          </div>
+          <div class="row" id="storage-row" hidden>
+            <div><div class="row-title" data-icon="disk">Storage</div><div class="row-sub" id="storage-note">—</div></div>
+            <button class="btn" id="free-space" data-icon="disk" title="Gives unused space inside macOS back to Windows. Runs the next time no Mac app is open.">Free up space</button>
+          </div>
+          <div class="row" id="macos27-build-row" hidden>
+            <div>
+              <div class="row-title" data-icon="download">macOS 27</div>
+              <div class="row-sub" id="macos27-build-note">—</div>
+              <div class="row-sub" id="macos27-build-license">Uses Liberator, free for noncommercial use: <a href="#" id="macos27-license-link">read its license</a>.</div>
+            </div>
+            <button class="btn" id="macos27-build" data-icon="wrench" title="Builds macOS 27 next to this macOS 26. Takes hours; macOS restarts a few times.">Build macOS 27</button>
+          </div>
+          <div class="row" id="macos26-row" hidden>
+            <div><div class="row-title" data-icon="disk">macOS 26</div><div class="row-sub" id="macos26-note">—</div></div>
+            <button class="btn" id="remove-macos26" data-icon="trash" title="Deletes macOS 26, which macOS 27 was built from. Recovery stays.">Remove macOS 26</button>
+          </div>
+        </div>
+
+        <div id="macos-account-settings" hidden>
+          <h4 data-icon="key">macOS password</h4>
+          <div class="rows"><div class="row stacked">
+            <div class="row-sub">Type this when a Mac app asks for permission. Changing it wakes macOS.</div>
             <div class="password-line">
-              <input id="runtime-password" type="password" readonly value="" placeholder="Hidden" autocomplete="off" aria-label="Current runtime password" />
-              <button class="btn" id="show-runtime-password" type="button">Show</button>
-              <button class="btn" id="change-runtime-password" type="button">Change</button>
+              <input id="runtime-password" type="password" readonly value="" placeholder="Hidden" autocomplete="off" aria-label="Current macOS password" />
+              <button class="btn" id="show-runtime-password" data-icon="eye" type="button">Show</button>
+              <button class="btn" id="change-runtime-password" data-icon="pencil" type="button">Change</button>
             </div>
             <div id="password-change-form" class="password-form" hidden>
               <label>New password<input id="new-runtime-password" type="password" autocomplete="new-password" maxlength="128" /></label>
               <label>Confirm new password<input id="confirm-runtime-password" type="password" autocomplete="new-password" maxlength="128" /></label>
               <div class="row-sub">Use 8–128 standard printable characters.</div>
-              <button class="btn" id="save-runtime-password" type="button">Save password</button>
+              <button class="btn" id="save-runtime-password" data-icon="check" type="button">Save password</button>
             </div>
             <div class="row-sub" id="password-message" role="status" aria-live="polite"></div>
-          </div>
+          </div></div>
         </div>
       </section>
 
-      <section class="group">
-        <h3>USB devices</h3>
-        <div class="group-card">
-          <div class="row"><div><div class="row-title">iPhone, iPad and Bluetooth (experimental)</div>
-            <div class="row-sub">An iPhone or iPad connects to macOS by itself while it runs, so Finder, Xcode and other Mac apps see it; Disconnect gives it back to Windows until you unplug it. A separate USB Bluetooth adapter connects here. Windows can't use a device while macOS has it. macOS works with Apple-compatible (Broadcom) Bluetooth adapters. AirDrop and iPhone Mirroring aren't available.</div></div>
-            <button class="btn" id="usb-refresh">Refresh</button></div>
-          <div id="usb-devices" aria-live="polite" class="row-sub"></div>
-        </div>
-      </section>
-
-      <section class="group">
-        <h3>Files</h3>
-        <div class="group-card">
-          <div class="row">
+      <section class="section" id="sec-display" role="tabpanel" aria-labelledby="tab-display" hidden>
+        <h3>Display</h3>
+        <div class="rows">
+          <div class="row" id="desktop-row" hidden>
             <div>
-              <div class="row-title">Windows drives in macOS</div>
-              <div class="row-sub">Your drives are in Finder under Windows, with your Desktop, Documents and Downloads in the sidebar. Drag files from File Explorer onto a Mac app to open them.</div>
+              <div class="row-title" data-icon="window">How macOS is shown</div>
+              <div class="row-sub" id="desktop-note">Show each Mac app in its own Windows window, or macOS's whole desktop.</div>
+              <div class="fields">
+                <select id="desktop-mode" aria-label="How macOS is shown">
+                  <option value="off">Original: app windows</option>
+                  <option value="window">Full desktop in a window</option>
+                  <option value="fullscreen">Full desktop, full screen</option>
+                </select>
+              </div>
             </div>
-            <button class="btn" id="open-shared">Show in Finder</button>
+            <button class="btn" id="desktop-apply" data-icon="check" disabled>Apply</button>
+          </div>
+          <div class="row" id="display-row" hidden>
+            <div>
+              <div class="row-title" data-icon="resize">Mac screen size</div>
+              <div class="row-sub" id="display-note">Mac windows can be at most this big.</div>
+              <div class="fields"><select id="display-size" aria-label="Mac screen size"></select></div>
+            </div>
+            <button class="btn" id="display-apply" data-icon="check" disabled>Apply</button>
+          </div>
+          <div class="row" id="graphics-row" hidden>
+            <div>
+              <div class="row-title" data-icon="speed">Graphics</div>
+              <div class="row-sub" id="graphics-note">—</div>
+              <div class="row-sub" id="graphics-hint" hidden></div>
+            </div>
+            <button class="btn" id="graphics-toggle" data-icon="refresh">Use compatible graphics</button>
           </div>
         </div>
       </section>
 
-      <section class="group">
+      <section class="section" id="sec-devices" role="tabpanel" aria-labelledby="tab-devices" hidden>
+        <h3>Devices</h3>
+        <p class="lead">Connect a camera or USB device to macOS. It reconnects by itself the next time macOS starts. While macOS has a USB device, Windows can't use it; a camera is only in use while a Mac app shows its picture.</p>
+        <div class="rows" id="usb-devices" aria-live="polite"></div>
+        <div class="callout" id="usbdk-note" data-icon="plug" hidden>
+          Windows holds on to most USB devices. To hand them to macOS, install UsbDk and restart the PC. Cameras don't need it.
+          <code>winget install daynix.UsbDk</code>
+        </div>
+        <p class="lead small">An iPhone or iPad connects by itself while macOS runs. Bluetooth works with Broadcom adapters; AirDrop and iPhone Mirroring aren't available.</p>
+        <button class="btn" id="usb-refresh" data-icon="refresh">Look again</button>
+      </section>
+
+      <section class="section" id="sec-network" role="tabpanel" aria-labelledby="tab-network" hidden>
+        <h3>Network</h3>
+        <p class="lead" id="net-summary" role="status">macOS uses the internet connection of Windows, VPN included.</p>
+        <div class="rows" id="net-rows"></div>
+        <div class="actions">
+          <button class="btn" id="net-check" data-icon="refresh">Check again</button>
+          <button class="btn" id="net-repair" data-icon="wrench">Repair connection</button>
+        </div>
+      </section>
+
+      <section class="section" id="sec-updates" role="tabpanel" aria-labelledby="tab-updates" hidden>
         <h3>Updates</h3>
-        <div class="group-card">
+        <div class="rows">
           <div class="row">
-            <div>
-              <div class="row-title">WSM <span id="update-current"></span></div>
-              <div class="row-sub" id="update-note" role="status" aria-live="polite">Checks for updates once a day.</div>
-            </div>
-            <button class="btn" id="update-action">Check now</button>
+            <div><div class="row-title" data-icon="window">WSM <span id="update-current"></span></div><div class="row-sub" id="update-note" role="status" aria-live="polite">Checks for updates once a day.</div></div>
+            <button class="btn" id="update-action" data-icon="refresh">Check now</button>
           </div>
           <div class="row">
-            <div>
-              <div class="row-title">Install updates automatically</div>
-              <div class="row-sub">Only while macOS is shut down. Your runtime, apps and settings are kept.</div>
-            </div>
-            <button class="btn" id="update-auto" type="button" aria-pressed="false">Off</button>
+            <div><div class="row-title" data-icon="download" id="t-upd">Install updates automatically</div><div class="row-sub">Only while macOS is shut down. macOS, your apps and settings are kept.</div></div>
+            <button class="switch" id="update-auto" type="button" aria-pressed="false" aria-labelledby="t-upd">Off</button>
           </div>
         </div>
       </section>
 
-      <section class="group">
-        <h3>Troubleshooting</h3>
-        <div class="group-card">
+      <section class="section" id="sec-help" role="tabpanel" aria-labelledby="tab-help" hidden>
+        <h3>Help</h3>
+        <div class="rows">
           <div class="row">
-            <div>
-              <div class="row-title">Diagnostic report</div>
-              <div class="row-sub">Collects logs with your user name and file paths removed.</div>
-            </div>
-            <button class="btn" id="export-report">Save</button>
+            <div><div class="row-title" data-icon="report">Diagnostic report</div><div class="row-sub">Collects logs with your user name and file paths removed.</div></div>
+            <button class="btn" id="export-report" data-icon="report">Save report</button>
           </div>
           <div class="row">
-            <div>
-              <div class="row-title">Repair the runtime</div>
-              <div class="row-sub">Reinstalls the macOS runtime. Files in the shared folder are kept.</div>
-            </div>
-            <a class="btn" href="/setup">Repair</a>
+            <div><div class="row-title" data-icon="wrench">Repair macOS</div><div class="row-sub">Opens setup to reinstall macOS. Files on your Windows drives are kept.</div></div>
+            <a class="btn" href="/setup" data-icon="next">Open setup</a>
           </div>
         </div>
       </section>
-
-      <p class="about"><img src="/ui/wsm.png" alt="" /><span id="about">WSM 0.3</span></p>
     </div>
   </aside>
 
-  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  <dialog class="sheet glass ask" id="ask" aria-labelledby="ask-title" aria-describedby="ask-text">
+    <h2 id="ask-title"></h2>
+    <p id="ask-text"></p>
+    <form method="dialog" class="actions">
+      <button class="btn" value="no" id="ask-no" data-icon="x">Cancel</button>
+      <button class="btn primary" value="yes" id="ask-yes" data-icon="check"></button>
+    </form>
+  </dialog>
+
+  <div class="toast glass" id="toast" role="status" aria-live="polite" hidden></div>
 
   <template id="tile-tpl">
     <button class="tile">
@@ -288,9 +279,9 @@
     </button>
   </template>
 
-  <div class="menu" id="menu" role="menu" hidden>
-    <button role="menuitem" data-act="open"><svg viewBox="0 0 16 16"><path d="M6 3H3v10h10v-3M9 3h4v4M13 3L7 9"/></svg>Open</button>
-    <button role="menuitem" data-act="remove" class="danger"><svg viewBox="0 0 16 16"><path d="M3 4h10M6 4V2.5h4V4M4.5 4l.7 9.5h5.6l.7-9.5"/></svg>Uninstall</button>
+  <div class="menu glass" id="menu" role="menu" hidden>
+    <button role="menuitem" data-act="open" data-icon="open">Open</button>
+    <button role="menuitem" data-act="remove" data-icon="trash" class="danger">Uninstall…</button>
   </div>
 
   <script src="/ui/app.js"></script>
