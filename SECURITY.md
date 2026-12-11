@@ -1,36 +1,21 @@
-# Security policy
+# Security
 
-## Supported versions
+Fixes go into the newest version of WSM-Desktop. Update before you check a problem.
 
-Security fixes target the latest stable WSM release. Update before checking
-whether an issue remains reproducible. Older versions do not have a separate
-security maintenance branch. This policy does not imply a completed security
-audit or guarantee that WSM or its bundled components are free of vulnerabilities.
+## Report a vulnerability
 
-## Report a vulnerability privately
+Don't put details in a public issue. Use **Security > Report a vulnerability** in [this repository](https://github.com/thirawat27/WSM-Desktop/security). If the button isn't there, open an issue that only asks for a private contact.
 
-Use [Report a vulnerability](https://github.com/mxhm11cr/WSM/security/advisories/new)
-in this repository's Security tab. Do not post exploit details or sensitive
-information in public issues, pull requests or Discord messages.
+Say which version is affected, how to reproduce it, and what an attacker gains. Test only on systems you may test.
 
-Include the affected WSM version, Windows version, relevant configuration,
-reproduction steps, expected security boundary, potential impact and a minimal
-proof of concept where appropriate. Test only systems you own or have permission
-to assess. Reports involving the daemon, local APIs, shared files, guest/host
-integration, updates or packaged components are relevant.
+If the problem is also in the original WSM, tell [its maintainers](https://github.com/mxhm11cr/WSM/security/advisories/new) privately too.
 
-Never upload passwords, access tokens, Apple Account credentials, private SSH
-keys, full runtime disks or unrelated personal files. Review diagnostic reports
-and screenshots before sharing; automatic redaction may not remove everything.
+## What WSM opens on your PC
 
-Ordinary setup failures, app compatibility problems and feature requests belong
-in the public issue forms, with appropriate non-sensitive diagnostics. For an
-upstream component vulnerability, identify the component so we can coordinate
-with its maintainers rather than disclosing it publicly prematurely.
+| Address | For | Protection |
+|---|---|---|
+| `127.0.0.1:17421` | WSM's window and scripts | This PC only; requests from web sites are refused |
+| `127.0.0.1:17422` | Windows drives in macOS | This PC only; a secret in every request |
+| `127.0.0.1`, other ports | Screen and control of the virtual Mac | This PC only |
 
-## Response and disclosure
-
-We aim to acknowledge private reports within seven days. This is a best-effort
-target, not a guaranteed service level or fix deadline. We will investigate,
-communicate progress when possible and coordinate disclosure after assessing
-the report. Please allow time for reproduction, a fix and verification.
+Programs that run under your Windows account can use these. Mac apps can read and change files on your Windows drives while sharing is on: turn it off in **Settings > General** before you run Mac software you don't trust.

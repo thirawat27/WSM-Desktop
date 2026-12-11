@@ -1,41 +1,21 @@
 # Getting help
 
-Search [existing issues](https://github.com/mxhm11cr/WSM/issues) first. Add details
-to a matching report instead of opening duplicates. Use the setup, runtime/app
-or feature-request form that fits the problem.
+1. Look in [Troubleshooting](docs/TROUBLESHOOTING.md).
+2. Search the [issues of WSM-Desktop](https://github.com/thirawat27/WSM-Desktop/issues).
+3. Open a new issue there if none matches.
 
-For informal questions, community help and testing feedback, join the
-[WSM Discord server](https://discord.gg/xYSAg4SfAJ). Use GitHub issue forms for
-reproducible bugs so diagnostics and investigation remain in one place. Report
-security vulnerabilities through the private channel in SECURITY.md.
+Please don't report problems of this edition to the original project. It can't fix them.
 
-## Setup diagnostics
+## What to include
 
-Record the WSM version, stage/percentage, elapsed time, Windows version, drive
-type/free space and whether this is a fresh setup or a retry. Preserve evidence
-before restarting or retrying where possible.
+- WSM version and Windows version
+- What you did, what you expected, what happened
+- The app and its version, if it's about one app
+- The diagnostic report: **Settings > Help > Save report**
+- For setup: `logs\provision.log` and the percentage where it stopped
 
-- Attach `<WSM root>/logs/provision.log`, or explain if it could not be obtained.
-- A matching PPM is optional but **strongly recommended**: for example
-  `logs/installer-error-screen.ppm`, `logs/last-installer-screen.ppm`,
-  `logs/last-signin-screen.ppm` or `cache/tmp/prov_screen.ppm`, when present.
-  Names vary by stage/build; use the screen from the failed attempt, not an
-  unrelated older image. ZIP a PPM if GitHub does not accept its extension.
-- An exported WSM diagnostic report and its accompanying screenshots also help.
+Example:
 
-## WSM or Mac app problems
+> WSM-Desktop 1.0.1, Windows 11 24H2. Opened Pages, dragged the right edge of its window. The window grew, the picture stayed the old size until I clicked it. Happens every time at 125 % scaling. Report attached.
 
-Use WSM Settings → **Save diagnostic report** (or the diagnostic export offered
-by setup). Attach the generated `WSM-diagnostics-*.txt` report and relevant
-accompanying image files. The report is usually saved to the Windows Desktop;
-follow the actual saved path shown by WSM. Include the app/version, exact
-reproduction steps, expected/actual behavior and relevant scaling/device details.
-If export does not work, state that and attach available relevant logs instead.
-
-Review files before uploading. Do not post passwords, tokens, private SSH keys,
-Apple Account information, full runtime disks or unrelated personal files.
-Redaction is helpful but not a guarantee that every sensitive detail is removed.
-
-For vulnerabilities use [private reporting](SECURITY.md). WSM is in active
-development: reports need time to reproduce, investigate and test, and support
-or compatibility cannot be guaranteed for every system or application.
+Read files before you upload them. Leave out passwords, keys, Apple Account details and the macOS disk.

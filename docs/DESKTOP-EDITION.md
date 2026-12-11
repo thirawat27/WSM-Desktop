@@ -1,10 +1,10 @@
 # WSM-Desktop: what differs from WSM
 
-WSM-Desktop is an independent edition of [WSM](https://github.com/mxhm11cr/WSM) by mxhm11cr, based on 0.2.7 and under the same Apache-2.0 license. It isn't made or supported by the original project: report problems with this edition here, not there.
+WSM-Desktop is an independent edition of [WSM](https://github.com/mxhm11cr/WSM) by mxhm11cr, based on 0.2.7 and under the same Apache-2.0 license. It isn't made or supported by the original project: don't report its problems there.
 
 ## Two ways to use macOS
 
-Choose in **Settings > How to use macOS**. macOS restarts when the mode changes; apps and files stay.
+Choose in **Settings > Display > How macOS is shown**. macOS restarts when the mode changes; apps and files stay.
 
 | | Original: app windows | Full desktop (in a window, or full screen) |
 |---|---|---|
@@ -25,6 +25,18 @@ macOS updates stay off in both modes: an update replaces the system under WSM's 
 
 Switching back to app windows applies WSM's own macOS settings again, so changes made to the Dock, hot corners or wallpaper in the full desktop are not kept.
 
+## New in the next version
+
+| Area | Change |
+|---|---|
+| App windows | macOS itself tells which window a sheet, menu or bubble belongs to. Bubbles no longer get a taskbar button, and each window keeps its own place |
+| Cameras | Windows cameras work in Mac apps without a driver ([Devices](DEVICES.md)) |
+| Devices | Connected devices come back after a restart |
+| Network | A page that checks and repairs the connection ([Network](NETWORK.md)) |
+| Setup | Several connections at once for Apple's downloads |
+| WSM window | New design, icons and logo |
+| Safety | Web sites can't control WSM through the browser |
+
 ## Other changes
 
 - Installers are fetched by macOS from WSM's share of the Windows drives, which is faster than the encrypted copy. That copy remains the fallback, and is used when the share is off.
@@ -43,15 +55,4 @@ Switching back to app windows applies WSM's own macOS settings again, so changes
 
 The installer updates an existing WSM in place and keeps its macOS runtime, apps and settings. The two can't be installed side by side.
 
-## Following the original project
-
-```
-git fetch upstream
-git merge upstream/main
-```
-
-Most of this edition is in `src/wsm-runtime/include/wsm/desktop_mode.hpp`, the `--desktop` part of `src/wsm-guest/agent/wsm-trim.sh`, and the code that uses them, to keep such merges small. After a merge, check that `kLatestPath` in `updater.cpp` still names this repository, and that `version.hpp` still has this edition's version.
-
-## Making a release
-
-`packaging/build-release.ps1 -BinDir <built programs> -RuntimeRoot <an installed WSM>` stages the files in `dist`, and Inno Setup 6 makes the installer from them with `packaging/wsm-setup.iss`. The updater looks for `WSM-Desktop-Setup-<version>.exe` in the newest release.
+Building, releases and merging from the original: [Development](DEVELOPMENT.md).
