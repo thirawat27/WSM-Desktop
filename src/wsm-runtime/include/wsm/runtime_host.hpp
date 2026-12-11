@@ -81,6 +81,10 @@ public:
     // (attach true) or detached and deleted (attach false). The runtime must be off.
     bool set_work_disk(bool attach, std::string& err);
     bool has_work_disk() const;
+    // The Windows microphone in macOS: off until the user turns it on; applies at a macOS start.
+    bool microphone() const;
+    bool set_microphone(bool on, std::string& err);
+    static bool windows_has_microphone();
 
 private:
     int reims(const std::string& args, std::string* out = nullptr) const;

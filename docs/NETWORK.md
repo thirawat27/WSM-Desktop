@@ -33,7 +33,24 @@ In Safari on the Mac, open `http://10.0.2.2:3000` instead of `http://localhost:3
 
 ## Reach the Mac from Windows
 
-macOS is behind its own router, so other devices can't connect to it. WSM uses a private connection on `127.0.0.1` for itself.
+macOS is behind its own router, so nothing can connect to it until you open a port.
+
+**Example: look at a website that runs in macOS from a browser on Windows.**
+
+1. In macOS, start the server, for example `npx vite --host --port 3000`.
+2. In WSM, open **Network**. Enter `3000` as the Mac port and choose **Open port**.
+3. On Windows, open `http://localhost:3000`.
+
+| Choice | Who can connect |
+|---|---|
+| This PC only (default) | Programs on this PC |
+| Other devices too | Any device on your network. Windows may ask you to allow it |
+
+- Use a Windows port from 1024. For a Mac port below that, WSM suggests another one: `80` becomes `8080`.
+- The list is kept and opens again each time macOS starts.
+- If another program has the port, WSM says so and tries again every half minute.
+- A server in macOS that only listens on `127.0.0.1` may refuse the connection. Let it listen on all addresses, for example `npx vite --host --port 3000`.
+- TCP only. macOS' remote login (port 22) can't be opened to other devices.
 
 ## Windows drives
 

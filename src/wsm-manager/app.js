@@ -473,8 +473,8 @@ function showSection(name) {
     t.setAttribute("aria-selected", String(on)); t.tabIndex = on ? 0 : -1;
     $(`sec-${t.dataset.section}`).hidden = !on;
   });
-  if (name === "devices") refreshUsbDevices();
-  if (name === "network") checkNetwork();
+  if (name === "devices") { refreshUsbDevices(); refreshMicrophone(); }
+  if (name === "network") { checkNetwork(); refreshPorts(); }
 }
 document.querySelectorAll("[role=tab]").forEach((t, i, all) => {
   t.onclick = () => showSection(t.dataset.section);
@@ -803,6 +803,30 @@ async function refreshIdleShutdown() {
   if (r.host_mib && r.host_mib <= 8 * 1024 && !r.enabled)
     $("idle-shutdown-note").textContent = "Recommended on this PC: shut macOS down 10 minutes after the last Mac app closes, instead of pausing it. Gives its memory back to Windows; the next app takes longer to open.";
 }
+function showMicrophone(r) {
+  const b = $("mic-toggle");
+  b.setAttribute("aria-pressed", String(!!r.enabled)); b.textContent = r.enabled ? "On" : "Off";
+  $("mic-note").textContent = !r.available ? "Windows has no microphone. Connect one, then turn this on."
+    : r.restart_needed ? "Changes when macOS restarts."
+    : "Mac apps can use the default microphone of Windows. macOS asks you for each app.";
+}
+async function refreshMicrophone() { try { showMicrophone(await api("/api/settings/microphone")); } catch {} }
+$("mic-toggle").onclick = async () => {
+  const b = $("mic-toggle"), on = b.getAttribute("aria-pressed") !== "true";
+  b.disabled = true;
+  let r;
+  try { r = await api("/api/settings/microphone", { method: "POST", body: on ? "on" : "off" }); } catch { r = null; }
+  b.disabled = false;
+  if (!r || !("enabled" in r)) { toast("Couldn't change the setting.", "bad"); return; }
+  showMicrophone(r);
+  if (!r.ok) { toast(r.error, "bad"); return; }
+  if (r.restart_needed && await ask("Restart macOS now?", "The microphone changes after a restart. Open Mac apps close.", "Restart macOS")) {
+    const s = await api("/api/vm/stop", { method: "POST" });
+    if (s.ok) await api("/api/vm/start", { method: "POST" });
+    refreshRuntime();
+    toast("macOS is restarting.");
+  }
+};
 $("idle-shutdown-toggle").onclick = async () => {
   const b = $("idle-shutdown-toggle"); const on = b.getAttribute("aria-pressed") !== "true";
   b.disabled = true;
@@ -867,8 +891,10 @@ function deviceRow(d, running) {
   button.disabled = !running && !d.attached;
   if (button.disabled) button.title = "Start macOS first";
   button.onclick = async () => {
-    if (d.kind === "storage" && !d.attached &&
-        !await ask(`Connect ${name.textContent} to macOS?`, "Windows lets go of the drive. Close its files in Windows first. Disconnect it here to get it back.", "Connect")) return;
+    if (!d.attached && d.kind !== "camera" && !d.auto &&
+        !await ask(`Connect ${name.textContent} to macOS?`, d.kind === "storage"
+          ? "Windows lets go of the drive. Close its files in Windows first. Disconnect it here to get it back."
+          : "Windows can't use it until you disconnect it here.", "Connect")) return;
     button.disabled = true;
     try {
       const result = await api(d.attached ? "/api/usb/detach" : "/api/usb/attach", { method: "POST", body: `${d.bus} ${d.address} ${d.product} ${d.vendor ?? 1452}` });
@@ -916,6 +942,38 @@ async function checkNetwork(repair = false) {
   if (repair) toast(n.internet && share ? "Connection repaired." : "Still not connected. Restart macOS, then check again.", n.internet && share ? "ok" : "bad");
 }
 $("net-check").onclick = () => checkNetwork();
+
+// ---------- ports of macOS ----------
+function showPorts(p) {
+  $("ports-rows").hidden = !p.ports.length;
+  $("ports-rows").replaceChildren(...p.ports.map((f) => {
+    const r = document.createElement("div"), t = document.createElement("div"), a = document.createElement("div"), b = document.createElement("div");
+    const x = document.createElement("button");
+    r.className = "row"; a.className = "row-title"; a.dataset.icon = "plug"; b.className = "row-sub";
+    a.textContent = `localhost:${f.windows} opens Mac port ${f.mac}`;
+    b.textContent = (f.failed ? "Another program uses this Windows port. Close it, or choose another port."
+      : f.open ? "Open" : "Opens when macOS starts") + (f.lan ? " · other devices on your network too" : "");
+    x.className = "btn"; x.dataset.icon = "trash"; x.textContent = "Close port"; x.ariaLabel = `Close Windows port ${f.windows}`;
+    x.onclick = () => changePorts(`remove ${f.windows}`);
+    t.append(a, b); r.append(t, x); return r;
+  }));
+}
+async function refreshPorts() { try { showPorts(await api("/api/ports")); } catch {} }
+async function changePorts(body) {
+  let p;
+  try { p = await api("/api/ports", { method: "POST", body }); } catch { p = null; }
+  if (!p?.ports) { toast("WSM's background service isn't responding. Close and reopen WSM.", "bad"); return false; }
+  showPorts(p);
+  if (!p.ok) toast(p.error, "bad");
+  return p.ok;
+}
+$("ports-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const mac = Number($("port-mac").value), who = $("port-who").value;
+  const windows = Number($("port-windows").value) || (mac < 1024 ? mac + 8000 : mac);
+  if (who === "lan" && !await ask("Open it to your network?", `Any device on the same network can reach port ${mac} of macOS, without a password from WSM. Windows may ask you to allow it.`, "Open port")) return;
+  if (await changePorts(`add ${windows} ${mac} ${who}`)) { $("ports-form").reset(); toast(`Reach it at localhost:${windows}.`, "ok"); }
+};
 $("net-repair").onclick = () => checkNetwork(true);
 
 // ---------- search ----------

@@ -22,6 +22,9 @@
 #include "wsm/api_access.hpp"
 #include <netlistmgr.h>
 #include "wsm/guest_network.hpp"
+#include "wsm/port_forwards.hpp"
+#include "wsm/qemu_extra_args.hpp"
+#include "wsm/ssh_port.hpp"
 #include "wsm/runtime_storage.hpp"
 #include "wsm/runtime_idle.hpp"
 #include "wsm/updater.hpp"
@@ -824,7 +827,12 @@ int main() {
     // GetDpiForSystem() always reports 96 (100 %).
     apply_ui_scale();
 
-    // Shared clipboard: Windows <-> the Mac apps (text).
+    // Shared clipboard: Windows <-> the Mac apps (text, files, pictures).
+    { std::error_code cec; std::filesystem::remove_all(wsm_root + "\\runtime\\clip", cec); }
+    clipboard.on_host_files([&](const std::vector<std::wstring>& paths) { streamer.set_guest_clipboard_files(paths); });
+    clipboard.on_host_picture([&](const std::string& png) { streamer.set_guest_clipboard_picture(png); });
+    streamer.set_on_guest_files([&](const std::vector<std::wstring>& paths) { clipboard.set_host_files(paths); });
+    streamer.set_on_guest_picture([&](const std::string& png) { clipboard.set_host_picture(png); });
     clipboard.start([&](const std::string& text) { streamer.set_guest_clipboard(text); });
     streamer.set_on_guest_clipboard([&](const std::string& text) { clipboard.set_host_text(text); });
 
@@ -843,6 +851,43 @@ int main() {
     std::string desktop_error;   // why the last switch failed
 
     streamer.start();
+
+    // Ports of macOS opened to Windows (Settings > Network).
+    struct Ports {
+        std::mutex mu;
+        std::vector<wsm::runtime::PortForward> list;
+        std::vector<int> failed;
+        wsm::runtime::PortForwards live;
+        uint32_t pid = 0;
+    } ports;
+    const std::string ports_file = wsm_root + "\\runtime\\config\\ports.txt";
+    ports.list = wsm::runtime::parse_port_forwards(read_file_text(ports_file));
+    auto apply_ports = [&] {          // caller holds ports.mu
+        const uint32_t pid = static_cast<uint32_t>(runtime.status().pid);
+        if (pid != ports.pid) { ports.pid = pid; ports.live.macos_restarted(); ports.failed.clear(); }
+        if (!pid) return;
+        const wsm::core::QmpUnixClient qmp(runtime.vm_dir() + "\\qmp.sock");
+        ports.failed = ports.live.apply(ports.list, [&](const std::string& command, std::string& printed) {
+            std::string reply;
+            if (!qmp.execute("{\"execute\":\"human-monitor-command\",\"arguments\":{\"command-line\":\"" + command + "\"}}", reply)) return false;
+            const auto at = reply.find("\"return\"");
+            const auto open = at == std::string::npos ? at : reply.find('"', at + 8);
+            const auto close = open == std::string::npos ? open : reply.find('"', open + 1);
+            if (close == std::string::npos) return false;
+            printed = reply.substr(open + 1, close - open - 1);
+            return true;
+        });
+    };
+    std::thread([&] {
+        for (int round = 0;; ++round) {
+            {
+                // Again every half minute for a port another program had.
+                std::lock_guard<std::mutex> l(ports.mu);
+                if (static_cast<uint32_t>(runtime.status().pid) != ports.pid || (!ports.failed.empty() && round % 15 == 0)) apply_ports();
+            }
+            Sleep(2000);
+        }
+    }).detach();
 
     // The Windows drives in macOS (~/Windows/C, ~/Windows/D ...), like WSL's /mnt/c. A random
     // token, made once per PC, is the only way in; off when runtime\config\share-off exists.
@@ -1313,6 +1358,42 @@ int main() {
                   << (n.answered ? "" : ",\"error\":\"macOS did not answer. Try again in a moment.\"") << "}";
                 resp = http_response(200, "OK", o.str());
             }
+        } else if (path == "/api/ports" && (method == "GET" || method == "POST")) {
+            // POST body: "add <windows port> <mac port> <pc|lan>" or "remove <windows port>".
+            std::string error;
+            std::lock_guard<std::mutex> l(ports.mu);
+            if (method == "POST") {
+                std::istringstream body(extract_http_body(req));
+                std::string what, who;
+                wsm::runtime::PortForward p;
+                body >> what >> p.host;
+                auto next = ports.list;
+                if (what == "add" && body >> p.guest >> who && (who == "pc" || who == "lan")) {
+                    p.lan = who == "lan";
+                    error = wsm::runtime::port_forward_problem(p, ports.list, {17421, 17422, 5915, wsm::runtime::runtime_ssh_port(wsm_root)});
+                    next.push_back(p);
+                } else if (what == "remove") {
+                    std::erase_if(next, [&](const auto& h) { return h.host == p.host; });
+                } else error = "Send add or remove.";
+                if (error.empty()) {
+                    std::ofstream out(ports_file, std::ios::binary | std::ios::trunc);
+                    out << wsm::runtime::port_forwards_text(next);
+                    out.close();
+                    if (!out) error = "WSM couldn't save the list.";
+                    else { ports.list = std::move(next); apply_ports(); }
+                }
+            }
+            std::ostringstream o;
+            o << "{\"ok\":" << (error.empty() ? "true" : "false") << ",\"error\":\"" << json_escape_str(error) << "\",\"running\":"
+              << (ports.pid ? "true" : "false") << ",\"ports\":[";
+            for (size_t i = 0; i < ports.list.size(); ++i) {
+                const auto& p = ports.list[i];
+                const bool failed = std::find(ports.failed.begin(), ports.failed.end(), p.host) != ports.failed.end();
+                o << (i ? "," : "") << "{\"windows\":" << p.host << ",\"mac\":" << p.guest << ",\"lan\":" << (p.lan ? "true" : "false")
+                  << ",\"open\":" << (ports.pid && !failed ? "true" : "false") << ",\"failed\":" << (failed ? "true" : "false") << "}";
+            }
+            o << "]}";
+            resp = http_response(error.empty() ? 200 : 400, error.empty() ? "OK" : "Bad Request", o.str());
         } else if (method == "GET" && path == "/api/setup/plan") {
             auto p = provisioner.plan();
             const auto storage_utf8 = wsm::runtime::runtime_storage_path(wsm_root).u8string();
@@ -1561,6 +1642,19 @@ int main() {
             if (value == "on") { std::filesystem::create_directories(wsm_root + "\\runtime\\config", iec); std::ofstream(marker) << "on\n"; }
             else if (value == "off") std::filesystem::remove(marker, iec);
             resp = value == "on" || value == "off" ? http_response(200, "OK", "{\"ok\":true}") : http_response(400, "Bad Request", "{\"ok\":false}");
+        } else if (path == "/api/settings/microphone" && (method == "GET" || method == "POST")) {
+            std::string error;
+            const std::string value = method == "POST" ? extract_http_body(req) : std::string();
+            if (method == "POST" && value != "on" && value != "off") error = "Send on or off.";
+            else if (value == "on" && !wsm::runtime::RuntimeHost::windows_has_microphone()) error = "Windows has no microphone. Connect one, then turn this on.";
+            else if (!value.empty()) runtime.set_microphone(value == "on", error);
+            const bool on = runtime.microphone();
+            // What the running macOS was started with.
+            const bool now = wsm::runtime::has_microphone_args(read_file_text(runtime.vm_dir() + "\\vm.toml"));
+            resp = http_response(error.empty() ? 200 : 400, error.empty() ? "OK" : "Bad Request",
+                std::string("{\"ok\":") + (error.empty() ? "true" : "false") + ",\"error\":\"" + json_escape_str(error) + "\",\"enabled\":" + (on ? "true" : "false") +
+                ",\"available\":" + (wsm::runtime::RuntimeHost::windows_has_microphone() ? "true" : "false") +
+                ",\"restart_needed\":" + (runtime.status().pid && on != now ? "true" : "false") + "}");
         } else if (method == "GET" && path == "/api/settings/start-menu-folder") {
             resp = http_response(200, "OK", std::string("{\"enabled\":") +
                                  (wsm::runtime::start_menu_folder_enabled() ? "true" : "false") + "}");

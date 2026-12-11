@@ -1,6 +1,9 @@
 #include "wsm/services.hpp"
+#include "wsm/clipboard_image.hpp"
 
 #include <windows.h>
+#include <shellapi.h>
+#include <shlobj.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <functiondiscoverykeys_devpkey.h>
@@ -11,6 +14,7 @@
 #include <filesystem>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "user32.lib")
@@ -54,8 +58,71 @@ static bool open_clipboard_retry(HWND hwnd) {
     return false;
 }
 
+static UINT png_format() {
+    static const UINT f = RegisterClipboardFormatW(L"PNG");
+    return f;
+}
+
+static HGLOBAL global_copy(const void* data, size_t bytes) {
+    HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    void* p = h ? GlobalLock(h) : nullptr;
+    if (!p) { if (h) GlobalFree(h); return nullptr; }
+    std::memcpy(p, data, bytes);
+    GlobalUnlock(h);
+    return h;
+}
+
 struct ClipboardBridge::Impl {
     TextCallback on_change;
+    FilesCallback on_files;
+    PictureCallback on_picture;
+
+    void changed(HWND window) {
+        if (!open_clipboard_retry(window)) return;
+        std::vector<std::wstring> files;
+        std::string text, png;
+        HBITMAP bitmap = nullptr;
+        if (HANDLE h = on_files ? GetClipboardData(CF_HDROP) : nullptr) {
+            const auto drop = static_cast<HDROP>(h);
+            const UINT n = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+            for (UINT i = 0; i < n; ++i) {
+                std::wstring path(DragQueryFileW(drop, i, nullptr, 0), L'\0');
+                DragQueryFileW(drop, i, path.data(), static_cast<UINT>(path.size() + 1));
+                if (!path.empty()) files.push_back(std::move(path));
+            }
+        }
+        if (files.empty()) {
+            if (HANDLE h = GetClipboardData(CF_UNICODETEXT))
+                if (auto* p = static_cast<const wchar_t*>(GlobalLock(h))) { text = wide_to_utf8(p); GlobalUnlock(h); }
+        }
+        if (files.empty() && text.empty() && on_picture) {
+            if (HANDLE h = GetClipboardData(png_format()))
+                if (auto* p = static_cast<const char*>(GlobalLock(h))) { png.assign(p, GlobalSize(h)); GlobalUnlock(h); }
+            if (png.empty())
+                if (HANDLE h = GetClipboardData(CF_BITMAP)) bitmap = static_cast<HBITMAP>(CopyImage(h, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION));
+        }
+        CloseClipboard();                        // before any work: other programs wait for it
+        if (bitmap) { png = png_of_bitmap(bitmap); DeleteObject(bitmap); }
+        if (!files.empty()) on_files(files);
+        else if (!text.empty()) { if (on_change) on_change(text); }
+        else if (!png.empty()) on_picture(png);
+    }
+
+    // Takes the clipboard and puts all of these on it. Owns the memory.
+    bool set(const std::vector<std::pair<UINT, HGLOBAL>>& all) {
+        bool ok = open_clipboard_retry(hwnd);
+        size_t done = 0;
+        if (ok) {
+            EmptyClipboard();
+            suppress_next.store(true);
+            for (; done < all.size(); ++done) if (!all[done].second || !SetClipboardData(all[done].first, all[done].second)) break;
+            ok = done == all.size();
+            if (!done) suppress_next.store(false);
+            CloseClipboard();
+        }
+        for (; done < all.size(); ++done) if (all[done].second) GlobalFree(all[done].second);
+        return ok;
+    }
     std::atomic<bool> running{false};
     std::atomic<bool> suppress_next{false};
     HWND hwnd = nullptr;
@@ -64,23 +131,15 @@ struct ClipboardBridge::Impl {
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         auto* self = reinterpret_cast<Impl*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
         if (self && msg == WM_CLIPBOARDUPDATE) {
-            if (self->suppress_next.exchange(false)) return 0;
-            if (self->on_change) {
-                if (open_clipboard_retry(hwnd)) {
-                    HANDLE hData = GetClipboardData(CF_UNICODETEXT);
-                    if (hData) {
-                        auto* psz = static_cast<const wchar_t*>(GlobalLock(hData));
-                        if (psz) {
-                            std::string text = wide_to_utf8(psz);
-                            GlobalUnlock(hData);
-                            CloseClipboard();
-                            self->on_change(text);
-                            return 0;
-                        }
-                    }
-                    CloseClipboard();
-                }
-            }
+            // Not at once: a program that has just copied still finishes putting it there, and got an
+            // error when this had the clipboard open. Several changes in a row count as one.
+            if (self->suppress_next.exchange(false)) KillTimer(hwnd, 1);
+            else SetTimer(hwnd, 1, 120, nullptr);
+            return 0;
+        }
+        if (self && msg == WM_TIMER && wParam == 1) {
+            KillTimer(hwnd, 1);
+            self->changed(hwnd);
             return 0;
         }
         return DefWindowProcW(hwnd, msg, wParam, lParam);
@@ -157,6 +216,28 @@ bool ClipboardBridge::set_host_text(const std::string& utf8_text) {
     }
     CloseClipboard();
     return true;
+}
+
+void ClipboardBridge::on_host_files(FilesCallback f) { impl_->on_files = std::move(f); }
+void ClipboardBridge::on_host_picture(PictureCallback f) { impl_->on_picture = std::move(f); }
+
+bool ClipboardBridge::set_host_files(const std::vector<std::wstring>& paths) {
+    if (paths.empty()) return false;
+    std::wstring list;
+    for (const auto& p : paths) list.append(p).push_back(L'\0');
+    list.push_back(L'\0');
+    DROPFILES head{};
+    head.pFiles = sizeof head;
+    head.fWide = TRUE;
+    std::string data(reinterpret_cast<const char*>(&head), sizeof head);
+    data.append(reinterpret_cast<const char*>(list.data()), list.size() * sizeof(wchar_t));
+    return impl_->set({{CF_HDROP, global_copy(data.data(), data.size())}});
+}
+
+bool ClipboardBridge::set_host_picture(const std::string& png) {
+    const std::string dib = dib_of_png(png);
+    if (dib.empty()) return false;
+    return impl_->set({{png_format(), global_copy(png.data(), png.size())}, {CF_DIB, global_copy(dib.data(), dib.size())}});
 }
 
 std::string ClipboardBridge::get_host_text() const {

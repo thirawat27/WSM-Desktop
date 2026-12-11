@@ -1,17 +1,20 @@
 // The Windows drives share (WebDAV): what macOS does to a file must never lose it on Windows.
 // Runs the real server on a loopback port against a temporary folder.
+#include "wsm/remote_drives.hpp"
 #include "wsm/webdav_server.hpp"
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <thread>
 
 namespace fs = std::filesystem;
 static int failures = 0;
@@ -19,6 +22,31 @@ static int failures = 0;
 
 static constexpr uint16_t kPort = 17499;
 static const std::string kToken = "0123456789abcdef0123456789abcdef";
+
+// A mapped drive whose server is gone must not hold up anything else.
+static void remote_drives() {
+    using namespace std::chrono;
+    using wsm::runtime::DriveSpace;
+    std::atomic<int> asked{0};
+    std::atomic<bool> back{false};
+    wsm::runtime::RemoteDrives drives([&](char letter) -> std::optional<DriveSpace> {
+        if (letter == 'N') return DriveSpace{10, 100};
+        ++asked;
+        for (int i = 0; i < 60 && !back; ++i) std::this_thread::sleep_for(milliseconds(10));
+        if (back) return DriveSpace{1, 2};
+        return {};
+    }, milliseconds(100), milliseconds(50));
+    const auto took = [](auto&& f) { const auto t = steady_clock::now(); f(); return duration_cast<milliseconds>(steady_clock::now() - t).count(); };
+    CHECK(drives.reach('N') && drives.reach('N')->total == 100);
+    CHECK(took([&] { CHECK(!drives.reach('Z')); }) < 400);           // not the 600 ms Windows takes here
+    CHECK(took([&] { for (int i = 0; i < 20; ++i) CHECK(!drives.reach('Z')); }) < 200);      // and no second wait
+    CHECK(asked == 1);                                               // one question, not twenty
+    CHECK(drives.reach('N').has_value());
+    back = true;                                                     // the server answers again
+    bool seen = false;
+    for (int i = 0; i < 100 && !seen; ++i) { seen = drives.reach('Z').has_value(); std::this_thread::sleep_for(milliseconds(20)); }
+    CHECK(seen);
+}
 
 static SOCKET dial() {
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -62,6 +90,7 @@ static void write(const fs::path& p, const std::string& d) { std::ofstream(p, st
 static size_t entries(const fs::path& d) { size_t n = 0; for (auto& e : fs::directory_iterator(d)) { (void)e; ++n; } return n; }
 
 int main() {
+    remote_drives();
     WSADATA w{}; WSAStartup(MAKEWORD(2, 2), &w);
     const fs::path dir = fs::temp_directory_path() / ("wsm-share-" + std::to_string(GetCurrentProcessId()));
     fs::create_directories(dir);

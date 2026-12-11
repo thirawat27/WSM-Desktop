@@ -77,3 +77,7 @@ add_executable(wsm_download_accelerator_tests wsm_download_accelerator_tests.cpp
 target_include_directories(wsm_download_accelerator_tests PRIVATE ../src/wsm-runtime/include)
 target_link_libraries(wsm_download_accelerator_tests PRIVATE ws2_32)
 add_test(NAME wsm_download_accelerator_tests COMMAND wsm_download_accelerator_tests)
+
+add_executable(wsm_clipboard_tests wsm_clipboard_tests.cpp)
+target_link_libraries(wsm_clipboard_tests PRIVATE wsm-services)
+add_test(NAME wsm_clipboard_tests COMMAND wsm_clipboard_tests)

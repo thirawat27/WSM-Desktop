@@ -16,6 +16,14 @@ public:
     using TextCallback = std::function<void(const std::string& utf8_text)>;
 
     bool start(TextCallback on_host_clipboard_change);
+    // Files and pictures copied in Windows. Set before start(). Files come first, then text, then
+    // a picture: Word and Excel add a picture of copied text.
+    using FilesCallback = std::function<void(const std::vector<std::wstring>& paths)>;
+    using PictureCallback = std::function<void(const std::string& png)>;
+    void on_host_files(FilesCallback f);
+    void on_host_picture(PictureCallback f);
+    bool set_host_files(const std::vector<std::wstring>& paths);
+    bool set_host_picture(const std::string& png);
     void stop();
     bool set_host_text(const std::string& utf8_text);
     std::string get_host_text() const;

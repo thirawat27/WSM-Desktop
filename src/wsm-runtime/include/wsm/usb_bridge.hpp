@@ -11,6 +11,7 @@
 // user connected comes back by itself the next time macOS starts or it is plugged in, until they
 // disconnect it. Not so Bluetooth adapters and drives: Windows loses those while macOS has them.
 #include "wsm/usb_passthrough.hpp"
+#include "wsm/usb_system_drives.hpp"
 #include "wsm/qmp_unix.hpp"
 
 #include <fstream>
@@ -34,6 +35,7 @@ public:
         std::function<int64_t()> now_ms;
         std::function<void(int)> wait_ms;
         std::function<bool()> usbdk;
+        std::function<bool(const UsbDevice&)> needed;      // a drive Windows or WSM runs from; may be empty
         std::string remembered_file;                       // empty: nothing is remembered
     };
 
@@ -96,6 +98,10 @@ public:
         if (!found) { error = "The device is no longer there. Plug it in again."; return false; }
         if (attach) {
             if (pid_.empty()) { error = "Start macOS first."; return false; }
+            if (d.kind == "storage" && host_.needed && host_.needed(d)) {
+                error = "Windows or WSM runs from this drive, so macOS can't have it.";
+                return false;
+            }
             if (qid.empty() && !give(d, error)) return false;
             std::lock_guard<std::mutex> l(mu_);
             if (can_remember(d) && remembered_.insert(remember_key(d)).second) save_remembered();
@@ -302,6 +308,14 @@ private:
         h.now_ms = [] { return static_cast<int64_t>(GetTickCount64()); };
         h.wait_ms = [](int ms) { Sleep(static_cast<DWORD>(ms)); };
         h.usbdk = [] { return usbdk_installed(); };
+        h.needed = [root, vm](const UsbDevice& d) {
+            auto wide = [](const std::string& s) {
+                std::wstring w(static_cast<size_t>(MultiByteToWideChar(CP_ACP, 0, s.data(), static_cast<int>(s.size()), nullptr, 0)), L'\0');
+                if (!w.empty()) MultiByteToWideChar(CP_ACP, 0, s.data(), static_cast<int>(s.size()), w.data(), static_cast<int>(w.size()));
+                return w;
+            };
+            return usb_drives_in_use({wide(root), wide(root + "\\runtime"), wide(vm), wide(vm + "disk.qcow2")}).count({d.vendor, d.product}) != 0;
+        };
         h.remembered_file = root + "\\runtime\\config\\usb-devices.txt";
         return h;
     }

@@ -124,7 +124,7 @@ function out(s) { so.writeData($(s + "\n").dataUsingEncoding($.NSUTF8StringEncod
 // The runtime's desktop is one flat colour. Nothing else is ever shown, and the host turns
 // that colour transparent where it shows through a window's rounded corners.
 // Not in full desktop mode (wsm-trim.sh --desktop), where the desktop is the user's own.
-if (!$.NSFileManager.defaultManager.fileExistsAtPath("/Users/wsm/Library/WSM/desktop-mode")) try {
+if (!DESKTOP) try {
   var dir = "/Users/wsm/Library/Application Support/WSM", png = dir + "/backdrop.png";
   var fm = $.NSFileManager.defaultManager;
   fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(dir, true, $(), null);
@@ -156,16 +156,36 @@ function bid(pid) {
 var last = "", n = 0, lastSetup = null;
 // Full desktop: nothing is streamed, so only the clipboard and Setup Assistant are watched, and
 // WindowServer isn't asked for its window list 20 times a second.
-var desk = $.NSFileManager.defaultManager.fileExistsAtPath("/Users/wsm/Library/WSM/desktop-mode");
-// The pasteboard's changeCount never changes in this process (no run loop takes its
+var desk = DESKTOP;
+// The pasteboard's changeCount never changed in this process (no run loop took its
 // notifications: issue #163, Mac copies never reached Windows), so the text itself is compared,
-// by its length and hash, a few times a second.
+// by its length and hash, a few times a second. Files and pictures are too large for that: the run
+// loop gets a moment before each look, and then the count does change (measured on macOS 26).
 var pb = $.NSPasteboard.generalPasteboard, pbKey = null, pbTick = 0;
 function pbText() { var t = pb.stringForType("public.utf8-plain-text"); return (t && !t.isNil()) ? t : null; }
 (function () { var t = pbText(); pbKey = t ? t.length + ":" + t.hash : ""; })();
+var pbCount = pb.changeCount;
+function pbOther() {
+  $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.001));
+  if (pb.changeCount == pbCount) return false;
+  pbCount = pb.changeCount;
+  var types = ObjC.deepUnwrap(pb.types) || [];
+  if (types.indexOf("dev.wsm.from-windows") >= 0) return true;  // WSM put it there
+  if (types.indexOf("public.file-url") >= 0) {
+    // Finder names files by number in the URLs, by path here.
+    var names = pb.propertyListForType("NSFilenamesPboardType"), paths = names && !names.isNil() ? ObjC.deepUnwrap(names) || [] : [];
+    paths = paths.map(function (p) { return ObjC.unwrap($(p).stringByResolvingSymlinksInPath); });
+    if (paths.length) out("F " + ObjC.unwrap($(paths.join("\n")).dataUsingEncoding($.NSUTF8StringEncoding).base64EncodedStringWithOptions(0)));
+    return true;                                  // the text next to them is only their names
+  } else if (types.indexOf("public.utf8-plain-text") < 0 && (types.indexOf("public.png") >= 0 || types.indexOf("public.tiff") >= 0)) out("P");
+  return false;
+}
 while (true) {
   if (++pbTick % (desk ? 1 : 6) == 0) {
+    var done = false;
+    try { done = pbOther(); } catch (e) {}
     var t = pbText(), key = t ? t.length + ":" + t.hash : "";
+    if (done) pbKey = key;
     if (key != pbKey) {                           // the app copied something: send it to Windows
       pbKey = key;
       if (t && t.length > 0 && t.length < 1000000)
@@ -252,7 +272,8 @@ struct Proc {
     HANDLE out_r = nullptr;  // our end of child's stdout
 };
 
-bool spawn(const std::string& cmdline, Proc& p) {
+// `utf8`: the command names files in any language (if it isn't UTF-8 after all, Windows' own code page).
+bool spawn(const std::string& cmdline, Proc& p, bool utf8 = false) {
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
     HANDLE in_r = nullptr, out_w = nullptr;
     if (!CreatePipe(&in_r, &p.in_w, &sa, 0)) return false;
@@ -268,7 +289,17 @@ bool spawn(const std::string& cmdline, Proc& p) {
     si.hStdError = out_w;
     PROCESS_INFORMATION pi{};
     std::string cl = cmdline;
-    BOOL ok = wsm::runtime::create_owned_process_a(nullptr, cl.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    std::wstring wide;
+    if (utf8) {
+        wide.resize(static_cast<size_t>(MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, cl.data(), static_cast<int>(cl.size()), nullptr, 0)));
+        if (!wide.empty()) MultiByteToWideChar(CP_UTF8, 0, cl.data(), static_cast<int>(cl.size()), wide.data(), static_cast<int>(wide.size()));
+    }
+    STARTUPINFOW siw{};
+    siw.cb = sizeof(siw);
+    siw.dwFlags = si.dwFlags; siw.wShowWindow = si.wShowWindow;
+    siw.hStdInput = si.hStdInput; siw.hStdOutput = si.hStdOutput; siw.hStdError = si.hStdError;
+    BOOL ok = wide.empty() ? wsm::runtime::create_owned_process_a(nullptr, cl.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)
+                           : wsm::runtime::create_owned_process_w(nullptr, wide.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &siw, &pi);
     CloseHandle(in_r);
     CloseHandle(out_w);
     if (!ok) {
@@ -358,13 +389,13 @@ int WindowStreamer::guest_exec(const std::string& command, std::string* out, uin
     return static_cast<int>(code);
 }
 
-int WindowStreamer::scp(const std::string& from, const std::string& to, uint32_t timeout_ms) const {
-    std::string cmd = ssh_tool_command("scp") + " -q -i " +
+int WindowStreamer::scp(const std::string& from, const std::string& to, uint32_t timeout_ms, bool folders) const {
+    std::string cmd = ssh_tool_command("scp") + (folders ? " -r" : "") + " -q -i " +
                       quote_arg(ssh_private_key_path(root_)) +
                       " -P " + std::to_string(runtime_ssh_port(root_)) + " -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL"
                       " -o LogLevel=ERROR -o ConnectTimeout=10 " + quote_arg(from) + " " + quote_arg(to);
     Proc p;
-    if (!spawn(cmd, p)) return -1;
+    if (!spawn(cmd, p, folders)) return -1;
     CloseHandle(p.in_w); p.in_w = nullptr;
     char tmp[1024]; DWORD n = 0, avail = 0;
     int64_t deadline = now_ms() + timeout_ms;
@@ -459,9 +490,165 @@ void WindowStreamer::set_guest_clipboard(const std::string& text) {
         std::lock_guard<std::mutex> lk(clip_mu_);
         if (text == last_clip_) return;                            // came from the guest
         last_clip_ = text;
+        ++clip_turn_;
     }
     std::thread([this, text] {
         quick("printf %s '" + b64_encode(text) + "' | base64 -D | LANG=en_US.UTF-8 pbcopy", nullptr, 15000);
+    }).detach();
+}
+
+namespace {
+std::string utf8_of(const std::wstring& w);      // below
+std::wstring windows_path_of_guest(const std::string& path);
+}
+
+static std::string sq(const std::string& s) {
+    std::string o = "'";
+    for (char c : s) if (c == '\'') o += "'\\''"; else o += c;
+    return o + "'";
+}
+
+// Puts something on the Mac clipboard. `fill` is JavaScript that gets `item` (the first
+// NSPasteboardItem) and pushes others to `items`. Marked, so that it isn't sent back to Windows.
+static std::string set_pasteboard_command(const std::string& fill) {
+    const std::string script = R"JS(ObjC.import("AppKit");
+var item = $.NSPasteboardItem.alloc.init, items = [item];
+)JS" + fill + R"JS(
+item.setStringForType("1", "dev.wsm.from-windows");          // last: before a file's URL, the URL is dropped
+var pb = $.NSPasteboard.generalPasteboard; pb.clearContents; var ok = pb.writeObjects($(items));
+delay(0.3);           // macOS takes the items over after this returned: at once gone, the last ones got lost
+ok ? "ok" : "failed";
+)JS";
+    return "printf %s '" + b64_encode(script) + "' | base64 -D | osascript -l JavaScript -";
+}
+
+// Copied into macOS first, and only up to a size: what runs over SSH may not name files on the
+// Windows drives (macOS asks apps for that one by one), so a link to them never got there.
+void WindowStreamer::set_guest_clipboard_files(const std::vector<std::wstring>& paths) {
+    if (!watching_.load() || paths.empty()) return;
+    const uint64_t turn = ++clip_turn_;
+    std::thread([this, paths, turn] {
+        std::lock_guard<std::mutex> one(clip_copy_mu_);
+        uint64_t total = 0;
+        size_t count = 0;
+        for (const auto& p : paths) {
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(p, ec)) { total += std::filesystem::file_size(p, ec); ++count; }
+            else for (auto it = std::filesystem::recursive_directory_iterator(p, std::filesystem::directory_options::skip_permission_denied, ec);
+                      !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+                std::error_code each;
+                if (it->is_regular_file(each)) total += it->file_size(each);
+                if (++count > kMaxClipFilesIn || total > kMaxClipBytesIn) break;
+            }
+            if (count > kMaxClipFilesIn || total > kMaxClipBytesIn || turn != clip_turn_.load()) return;
+        }
+        if (!count) return;
+        // The last one is kept: Finder may still be pasting from it.
+        const std::string dir = "Library/WSM/clip/in/" + std::to_string(turn);
+        if (quick("mkdir -p ~/Library/WSM/clip/in; cd ~/Library/WSM/clip/in && ls -t | tail -n +2 | while read -r d; do rm -rf \"$d\"; done; mkdir -p ~/" + dir, nullptr, 30000) != 0) return;
+        for (const auto& p : paths) {
+            if (turn != clip_turn_.load()) return;
+            if (scp(utf8_of(p), "wsm@127.0.0.1:" + dir + "/", 5 * 60 * 1000, true) != 0) return;
+        }
+        if (turn != clip_turn_.load()) return;
+        { std::lock_guard<std::mutex> lk(clip_mu_); last_clip_.clear(); }
+        quick(set_pasteboard_command(
+            "var dir = ObjC.unwrap($.NSHomeDirectory()) + \"/" + dir + "\";\n"
+            "ObjC.deepUnwrap($.NSFileManager.defaultManager.contentsOfDirectoryAtPathError(dir, $())).forEach(function (n, i) {\n"
+            "  var it = i ? $.NSPasteboardItem.alloc.init : item; if (i) items.push(it);\n"
+            "  it.setStringForType($.NSURL.fileURLWithPath(dir + \"/\" + n).absoluteString, \"public.file-url\"); });"), nullptr, 15000);
+    }).detach();
+}
+
+void WindowStreamer::set_guest_clipboard_picture(const std::string& png) {
+    if (!watching_.load() || png.empty() || png.size() > kMaxClipPicture) return;
+    { std::lock_guard<std::mutex> lk(clip_mu_); last_clip_.clear(); }
+    const uint64_t turn = ++clip_turn_;
+    std::thread([this, png, turn] {
+        std::lock_guard<std::mutex> one(clip_copy_mu_);
+        if (turn != clip_turn_.load()) return;                   // something newer was copied
+        std::error_code ec;
+        const std::string local = root_ + "\\runtime\\clip\\to-mac.png";
+        std::filesystem::create_directories(root_ + "\\runtime\\clip", ec);
+        { std::ofstream f(local, std::ios::binary | std::ios::trunc); f.write(png.data(), static_cast<std::streamsize>(png.size())); }
+        if (quick("mkdir -p ~/Library/WSM/clip") == 0 && copy_to_guest(local, "Library/WSM/clip/from-windows.png") && turn == clip_turn_.load())
+            quick(set_pasteboard_command(
+                "var png = $.NSData.dataWithContentsOfFile(ObjC.unwrap($.NSHomeDirectory()) + \"/Library/WSM/clip/from-windows.png\");\n"
+                "item.setDataForType(png, \"public.png\");\n"
+                "item.setDataForType($.NSBitmapImageRep.imageRepWithData(png).TIFFRepresentation, \"public.tiff\");") +
+                "; rm -f ~/Library/WSM/clip/from-windows.png", nullptr, 15000);
+        std::filesystem::remove(local, ec);
+    }).detach();
+}
+
+// A Mac app copied a picture.
+void WindowStreamer::take_guest_picture() {
+    if (!on_guest_picture_) return;
+    const uint64_t turn = ++clip_turn_;
+    std::thread([this, turn] {
+        std::lock_guard<std::mutex> one(clip_copy_mu_);
+        if (turn != clip_turn_.load()) return;
+        static const std::string script = b64_encode(R"JS(ObjC.import("AppKit");
+var pb = $.NSPasteboard.generalPasteboard, d = pb.dataForType("public.png");
+if (!d || d.isNil()) d = $.NSBitmapImageRep.imageRepWithData(pb.dataForType("public.tiff")).representationUsingTypeProperties(4, $({}));
+d.writeToFileAtomically(ObjC.unwrap($.NSHomeDirectory()) + "/Library/WSM/clip/to-windows.png", true) ? "ok" : "failed";
+)JS");
+        std::error_code ec;
+        const std::string local = root_ + "\\runtime\\clip\\from-mac.png";
+        std::filesystem::create_directories(root_ + "\\runtime\\clip", ec);
+        if (quick("mkdir -p ~/Library/WSM/clip; printf %s '" + script + "' | base64 -D | osascript -l JavaScript - && [ $(stat -f %z ~/Library/WSM/clip/to-windows.png) -le " +
+                  std::to_string(kMaxClipPicture) + " ]", nullptr, 20000) == 0 &&
+            copy_from_guest("Library/WSM/clip/to-windows.png", local)) {
+            std::ifstream f(local, std::ios::binary);
+            const std::string png((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            if (!png.empty() && turn == clip_turn_.load()) {
+                { std::lock_guard<std::mutex> lk(clip_mu_); last_clip_.clear(); }
+                on_guest_picture_(png);
+            }
+        }
+        quick("rm -f ~/Library/WSM/clip/to-windows.png", nullptr, 5000);
+        std::filesystem::remove(local, ec);
+    }).detach();
+}
+
+// Files copied in Finder. Those on the Windows drives are there already; the others are copied to
+// Windows first.
+void WindowStreamer::take_guest_files(const std::string& list) {
+    if (!on_guest_files_) return;
+    const uint64_t turn = ++clip_turn_;
+    std::thread([this, list, turn] {
+        std::lock_guard<std::mutex> one(clip_copy_mu_);
+        if (turn != clip_turn_.load()) return;
+        std::vector<std::wstring> all;
+        std::vector<std::string> inside;
+        std::istringstream in(list);
+        for (std::string p; std::getline(in, p);) {
+            if (p.empty()) continue;
+            const std::wstring w = windows_path_of_guest(p);
+            if (w.empty()) inside.push_back(p); else all.push_back(w);
+        }
+        if (!inside.empty()) {
+            std::string sizes = "du -skc";
+            for (const auto& p : inside) sizes += " " + sq(p);
+            std::string out;
+            const std::string total = "t=$(" + sizes + " | tail -1 | cut -f1); [ -n \"$t\" ] && [ \"$t\" -le " + std::to_string(kMaxClipFilesKb) + " ]";
+            // The last two are kept: Explorer may still be pasting from the one before.
+            std::error_code ec;
+            const std::filesystem::path base(root_ + "\\runtime\\clip\\files");
+            const std::filesystem::path dir = base / std::to_string(turn);
+            for (auto it = std::filesystem::directory_iterator(base, ec); !ec && it != std::filesystem::directory_iterator(); it.increment(ec))
+                if (std::strtoull(it->path().filename().string().c_str(), nullptr, 10) + 2 < turn) { std::error_code gone; std::filesystem::remove_all(it->path(), gone); }
+            if (quick(total, &out, 20000) != 0) return;
+            std::filesystem::create_directories(dir, ec);
+            for (const auto& p : inside) {
+                if (turn != clip_turn_.load()) return;
+                if (scp("wsm@127.0.0.1:" + p, dir.string(), 10 * 60 * 1000, true) != 0) return;
+            }
+            for (const auto& f : std::filesystem::directory_iterator(dir, ec)) all.push_back(f.path().wstring());
+        }
+        if (all.empty() || turn != clip_turn_.load()) return;
+        { std::lock_guard<std::mutex> lk(clip_mu_); last_clip_.clear(); }
+        on_guest_files_(all);
     }).detach();
 }
 
@@ -536,6 +723,18 @@ std::string guest_path_of_windows(const std::wstring& path) {
     for (auto& c : rest) if (c == L'\\') c = L'/';
     while (!rest.empty() && rest.back() == L'/') rest.pop_back();
     return "$HOME/Windows/" + std::string(1, static_cast<char>(drive)) + (rest.empty() ? "" : "/" + utf8_of(rest));
+}
+
+// The reverse: /Users/wsm/Windows/C/Users/x -> C:\\Users\\x. Empty for other paths.
+std::wstring windows_path_of_guest(const std::string& path) {
+    static const std::string base = "/Users/wsm/Windows/";
+    if (path.rfind(base, 0) != 0 || path.size() <= base.size() || !std::isupper(static_cast<unsigned char>(path[base.size()])) ||
+        (path.size() > base.size() + 1 && path[base.size() + 1] != '/')) return {};
+    const std::string rest = path.size() > base.size() + 2 ? path.substr(base.size() + 2) : std::string();
+    std::wstring w(static_cast<size_t>(MultiByteToWideChar(CP_UTF8, 0, rest.data(), static_cast<int>(rest.size()), nullptr, 0)), L'\0');
+    if (!w.empty()) MultiByteToWideChar(CP_UTF8, 0, rest.data(), static_cast<int>(rest.size()), w.data(), static_cast<int>(w.size()));
+    for (auto& c : w) if (c == L'/') c = L'\\';
+    return std::wstring(1, static_cast<wchar_t>(path[base.size()])) + L":\\" + w;
 }
 
 // A double-quoted zsh word that keeps $HOME live and everything else literal.
@@ -869,7 +1068,10 @@ void WindowStreamer::watch_loop() {
         if (!spawn(ssh_base() + quote_arg("test \"$(stat -f %Su /dev/console)\" = wsm && exec osascript -l JavaScript -"), p)) { Sleep(2000); continue; }
         watch_proc_ = p.process;
         DWORD wr = 0;
-        WriteFile(p.in_w, kWindowScript, static_cast<DWORD>(std::strlen(kWindowScript)), &wr, nullptr);
+        // Told, not looked up in macOS: wsm-trim.sh removes the full desktop's mark only after this
+        // started, and the list then came every 4 s in app windows, with ghosts of what had opened.
+        const std::string script = std::string("var DESKTOP = ") + (full_desktop_.load() ? "true" : "false") + ";" + kWindowScript;
+        WriteFile(p.in_w, script.data(), static_cast<DWORD>(script.size()), &wr, nullptr);
         CloseHandle(p.in_w); p.in_w = nullptr;
 
         std::string acc, last_list;
@@ -949,8 +1151,13 @@ void WindowStreamer::watch_loop() {
                         std::lock_guard<std::mutex> lk(clip_mu_);
                         if (text == last_clip_) continue;          // our own paste coming back
                         last_clip_ = text;
+                        ++clip_turn_;
                     }
                     if (on_guest_clipboard_) on_guest_clipboard_(text);
+                } else if (line == "P") {
+                    take_guest_picture();
+                } else if (line.rfind("F ", 0) == 0) {
+                    take_guest_files(b64_decode(line.substr(2)));
                 } else if (line == "A 1") {
                     setup_detection_known_.store(true);
                     if (!setup_active_.exchange(true)) apply_window_list(kDisconnected);

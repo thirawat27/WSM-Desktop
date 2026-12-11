@@ -35,7 +35,7 @@ Apps that come with macOS are under **System Apps**. Add one to your library to 
 | Resize | Drag an edge, as with any Windows window |
 | Use the app's menus | Move the pointer to the top of its window |
 | Go full screen | Green button, F11 or Alt+Enter; Esc goes back |
-| Copy and paste | Ctrl+C and Ctrl+V, in both directions |
+| Copy and paste | Ctrl+C and Ctrl+V, in both directions: text, pictures and files |
 | Open a file | Drop it on the app's window |
 | Make everything bigger or smaller | **Settings > General > Mac app size** |
 
@@ -55,7 +55,11 @@ Shut the desktop down from its Apple menu or with **Shut down** in WSM. Its clos
 
 ## Share files with Windows
 
+**Copy and paste.** Copy files in File Explorer and paste them in Finder, or the other way round. Into macOS up to 100 MB at a time, into Windows up to 500 MB. For more, use your drives in Finder.
+
 Your Windows drives are in Finder under **Windows**. Desktop, Documents and Downloads are in the sidebar.
+
+Drives mapped from a NAS or another PC are there too, under their letter, while their server can be reached. A network folder without a letter isn't: map it in File Explorer first (**This PC > Map network drive**).
 
 **Example: edit a Windows document in Pages.** Choose **File > Open** in Pages, pick **Windows Documents**, and open the file. Saving changes the file in Windows.
 

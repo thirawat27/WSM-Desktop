@@ -25,6 +25,14 @@ Good to know:
 
 Sound goes through Windows. Choose the speaker and the microphone in Windows' sound settings.
 
+The microphone is off until you turn it on:
+
+1. Open **Devices** in WSM and turn on **Microphone of Windows**. macOS restarts.
+2. Open a Mac app that records. macOS asks whether that app may use the microphone.
+
+- Windows' default recording device is used. After you choose another one, restart macOS.
+- If the app hears nothing, allow it in Windows: **Settings > Privacy & security > Microphone > Let desktop apps access your microphone**.
+
 ## iPhone and iPad
 
 Plug it in while macOS runs. It connects by itself. Unlock it and answer **Trust This Computer**.
@@ -34,7 +42,7 @@ Plug it in while macOS runs. It connects by itself. Unlock it and answer **Trust
 Windows holds most USB devices with a driver of its own. To hand one over, WSM needs [UsbDk](https://github.com/daynix/UsbDk/releases), a separate open-source driver:
 
 1. Install UsbDk and restart the PC.
-2. Open **Devices** and connect the device.
+2. Open **Devices** and connect the device. An iPhone or iPad connects by itself; anything else waits for you the first time.
 
 While macOS has the device, Windows can't use it. **Disconnect** gives it back.
 
@@ -42,6 +50,8 @@ While macOS has the device, Windows can't use it. **Disconnect** gives it back.
 |---|---|
 | Camera, iPhone, iPad, most others | Yes |
 | Drive, Bluetooth adapter | No, so Windows doesn't lose them by surprise |
+
+WSM doesn't hand over a drive that Windows, WSM or macOS' own disk is on.
 
 > [!WARNING]
 > Eject a drive in Finder before you disconnect it, or files on it can be damaged.

@@ -1,5 +1,6 @@
 add_library(wsm-services STATIC
     src/services.cpp
+    src/clipboard_image.cpp
 )
 
 target_include_directories(wsm-services PUBLIC
@@ -10,4 +11,6 @@ target_link_libraries(wsm-services PUBLIC
     wsm-proto
     ole32
     user32
+    gdi32
+    shell32
 )

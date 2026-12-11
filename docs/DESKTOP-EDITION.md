@@ -33,8 +33,10 @@ Switching back to app windows applies WSM's own macOS settings again, so changes
 |---|---|
 | App windows | macOS itself tells which window a sheet, menu or bubble belongs to. Bubbles no longer get a taskbar button, and each window keeps its own place |
 | Cameras | Windows cameras work in Mac apps without a driver ([Devices](DEVICES.md)) |
+| Microphone | Mac apps can record from the microphone of Windows ([Devices](DEVICES.md#microphone-and-speakers)) |
 | Devices | Connected devices come back after a restart |
-| Network | A page that checks and repairs the connection ([Network](NETWORK.md)) |
+| Clipboard | Files and pictures as well as text, in both directions |
+| Network | A page that checks and repairs the connection, ports of macOS opened to Windows, network drives in Finder ([Network](NETWORK.md)) |
 | Setup | Several connections at once for Apple's downloads |
 | WSM window | New design, icons and logo |
 | Safety | Web sites can't control WSM through the browser |

@@ -52,6 +52,17 @@ int main() {
     CHECK(usb_kind(0x2341, {2, 0, 0}, {{2, 2, 1}, {0x0A, 0, 0}}) == "serial");
     CHECK(usb_kind(0x046d, {0, 0, 0}, {{1, 1, 0}, {1, 2, 0}, {3, 0, 0}}) == "audio");
 
+    { // A drive that Windows or WSM runs from stays with Windows; any other may go.
+        Fake f; f.plugged = {disk}; auto h = f.host(); bool needed = true;
+        h.needed = [&](const UsbDevice& d) { return needed && d.product == disk.product; };
+        UsbBridge b(std::move(h));
+        CHECK(!b.change(true, 2, 3, 0x5581, 0x0781, e) && has(e, "runs from this drive") && f.added.empty());
+        needed = false;
+        CHECK(b.change(true, 2, 3, 0x5581, 0x0781, e) && f.added.size() == 1);
+    }
+    CHECK(usb_ids(L"USB\\VID_0781&PID_5581\\4C53") == std::make_pair(0x0781u, 0x5581u));
+    CHECK(usb_ids(L"USBSTOR\\DISK&VEN_X\\1").first == 0 && usb_ids(L"PCI\\VEN_8086").first == 0);
+    CHECK(!disks_of_drive(L'C').empty());                       // asks this PC, changes nothing
     { // A camera goes by its place, needs no UsbDk, and its name is escaped.
         Fake f; f.plugged = {camera}; UsbBridge b(f.host());
         CHECK(has(b.list_json(), "ACER \\\"HD\\\""));

@@ -211,6 +211,12 @@
       <section class="section" id="sec-devices" role="tabpanel" aria-labelledby="tab-devices" hidden>
         <h3>Devices</h3>
         <p class="lead">Connect a camera or USB device to macOS. It reconnects by itself the next time macOS starts. While macOS has a USB device, Windows can't use it; a camera is only in use while a Mac app shows its picture.</p>
+        <div class="rows">
+          <div class="row">
+            <div><div class="row-title" data-icon="mic" id="t-mic">Microphone of Windows</div><div class="row-sub" id="mic-note">Mac apps can use the default microphone of Windows. macOS asks you for each app.</div></div>
+            <button class="switch" id="mic-toggle" type="button" aria-pressed="false" aria-labelledby="t-mic">Off</button>
+          </div>
+        </div>
         <div class="rows" id="usb-devices" aria-live="polite"></div>
         <div class="callout" id="usbdk-note" data-icon="plug" hidden>
           Windows holds on to most USB devices. To hand them to macOS, install UsbDk and restart the PC. Cameras don't need it.
@@ -228,6 +234,15 @@
           <button class="btn" id="net-check" data-icon="refresh">Check again</button>
           <button class="btn" id="net-repair" data-icon="wrench">Repair connection</button>
         </div>
+        <h4>Open a port of macOS</h4>
+        <p class="lead" id="ports-note">Reach a server that runs in macOS from Windows, at localhost and the Windows port.</p>
+        <div class="rows" id="ports-rows"></div>
+        <form class="ports-form" id="ports-form">
+          <label>Mac port<input id="port-mac" type="number" min="1" max="65535" required placeholder="3000" /></label>
+          <label>Windows port<input id="port-windows" type="number" min="1024" max="65535" placeholder="Same" /></label>
+          <label>Who can use it<select id="port-who"><option value="pc">This PC only</option><option value="lan">Other devices too</option></select></label>
+          <button class="btn" type="submit" data-icon="plus">Open port</button>
+        </form>
       </section>
 
       <section class="section" id="sec-updates" role="tabpanel" aria-labelledby="tab-updates" hidden>

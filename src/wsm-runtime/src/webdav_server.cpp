@@ -1,4 +1,5 @@
 #include "wsm/webdav_server.hpp"
+#include "wsm/remote_drives.hpp"
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -334,6 +335,22 @@ bool map_path(const std::string& rel, Target& t) {
     return true;
 }
 
+// Windows keeps mapped drives per sign-in: those mapped in an elevated program aren't seen here.
+RemoteDrives& remote_drives() {
+    static RemoteDrives all([](char letter) -> std::optional<DriveSpace> {
+        const wchar_t root[4] = {static_cast<wchar_t>(letter), L':', L'\\', 0};
+        ULARGE_INTEGER fr{}, tot{};
+        if (!GetDiskFreeSpaceExW(root, &fr, &tot, nullptr)) return {};
+        return DriveSpace{fr.QuadPart, tot.QuadPart};
+    });
+    return all;
+}
+
+bool is_remote_drive(const fs::path& p) {
+    const std::wstring root = p.root_path().wstring();
+    return root.size() == 3 && GetDriveTypeW(root.c_str()) == DRIVE_REMOTE;
+}
+
 std::vector<std::string> drives() {
     std::vector<std::string> d;
     DWORD mask = GetLogicalDrives();
@@ -341,7 +358,8 @@ std::vector<std::string> drives() {
         if (!(mask & (1u << i))) continue;
         wchar_t root[4] = {static_cast<wchar_t>(L'A' + i), L':', L'\\', 0};
         UINT type = GetDriveTypeW(root);
-        if (type == DRIVE_FIXED || type == DRIVE_REMOVABLE) d.push_back(std::string(1, static_cast<char>('A' + i)));
+        if (type == DRIVE_FIXED || type == DRIVE_REMOVABLE ||
+            (type == DRIVE_REMOTE && remote_drives().reach(static_cast<char>('A' + i)))) d.push_back(std::string(1, static_cast<char>('A' + i)));
     }
     return d;
 }
@@ -556,10 +574,16 @@ void WebDavServer::serve(uintptr_t sock) {
             continue;
         }
 
-        const bool exists = t.root || fs::exists(t.path, ec);
+        // A mapped drive whose server is gone: an answer now instead of one after a minute.
+        const bool gone = !t.root && is_remote_drive(t.path) &&
+                          !remote_drives().reach(static_cast<char>(std::toupper(static_cast<unsigned char>(t.segs[0][0]))));
+        const bool exists = t.root || (!gone && fs::exists(t.path, ec));
         const bool is_dir = t.root || (exists && fs::is_directory(t.path, ec));
 
-        if (r.method == "OPTIONS") {
+        if (gone && r.method != "OPTIONS") {
+            drain();
+            out = response(404, "Not Found");
+        } else if (r.method == "OPTIONS") {
             drain();
             out = response(200, "OK", {}, {}, "Allow: OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, COPY, MOVE, PROPFIND, PROPPATCH, LOCK, UNLOCK\r\n");
         } else if (r.method == "PROPFIND") {
@@ -575,7 +599,10 @@ void WebDavServer::serve(uintptr_t sock) {
                     if (children)
                         for (auto& d : drives()) {
                             ULARGE_INTEGER fr{}, tot{};
-                            GetDiskFreeSpaceExW(widen(d + ":\\").c_str(), &fr, &tot, nullptr);
+                            if (is_remote_drive(widen(d + ":\\"))) {
+                                const auto space = remote_drives().reach(d[0]).value_or(DriveSpace{});
+                                fr.QuadPart = space.free; tot.QuadPart = space.total;
+                            } else GetDiskFreeSpaceExW(widen(d + ":\\").c_str(), &fr, &tot, nullptr);
                             body += prop_entry(pre + "/" + d + "/", d, true, 0, std::time(nullptr), fr.QuadPart,
                                                tot.QuadPart - fr.QuadPart, true);
                         }

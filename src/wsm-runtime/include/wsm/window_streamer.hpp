@@ -76,6 +76,11 @@ public:
     // Shared clipboard (text). on_guest_clipboard is called when a Mac app copies text;
     // set_guest_clipboard puts Windows' clipboard text on the Mac pasteboard.
     void set_on_guest_clipboard(std::function<void(const std::string&)> f) { on_guest_clipboard_ = std::move(f); }
+    // The same for files (Windows paths) and pictures (PNG).
+    void set_guest_clipboard_files(const std::vector<std::wstring>& paths);
+    void set_guest_clipboard_picture(const std::string& png);
+    void set_on_guest_files(std::function<void(const std::vector<std::wstring>&)> f) { on_guest_files_ = std::move(f); }
+    void set_on_guest_picture(std::function<void(const std::string&)> f) { on_guest_picture_ = std::move(f); }
     void set_guest_clipboard(const std::string& text);
     // The Windows drives in macOS at ~/Windows (WebDavServer's URL); mounted each time the runtime
     // comes up, unmounted when switched off. Safe to call any time.
@@ -195,7 +200,7 @@ public:
     void on_focus_lost();
 private:
     std::string ssh_base() const;
-    int scp(const std::string& from, const std::string& to, uint32_t timeout_ms) const;
+    int scp(const std::string& from, const std::string& to, uint32_t timeout_ms, bool folders = false) const;
 
     compositor::RootlessCompositor& compositor_;
     std::string root_;
@@ -293,6 +298,15 @@ private:
     std::string hidden_bundle_;        // started hidden by prewarm_apps; its windows stay
     int64_t hidden_until_ms_ = 0;      // off Windows until the user opens it (guarded by mu_)
     std::function<void(const std::string&)> on_guest_clipboard_;
+    std::function<void(const std::vector<std::wstring>&)> on_guest_files_;
+    std::function<void(const std::string&)> on_guest_picture_;
+    void take_guest_picture();
+    void take_guest_files(const std::string& list);
+    static constexpr size_t kMaxClipPicture = 64 * 1024 * 1024, kMaxClipFilesKb = 500 * 1024;
+    static constexpr uint64_t kMaxClipBytesIn = 100ull * 1024 * 1024;
+    static constexpr size_t kMaxClipFilesIn = 2000;
+    std::atomic<uint64_t> clip_turn_{0};          // counts what was copied: only the newest arrives
+    std::mutex clip_copy_mu_;
     mutable std::mutex share_mu_;
     std::string share_url_;
     bool share_on_ = false;

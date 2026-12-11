@@ -16,6 +16,10 @@ inline std::string qemu_option_path(std::string value) {
     }
     return result;
 }
+// The Windows microphone for macOS. reims-ctl gives macOS a sound input without a source ("audioin");
+// this connects it to the default recording device of Windows.
+inline std::string microphone_extra_args() { return "-audiodev dsound,id=wsmmic -set device.audioin.audiodev=wsmmic"; }
+inline bool has_microphone_args(const std::string& vm_toml) { return vm_toml.find("id=wsmmic") != std::string::npos; }
 inline std::string payload_extra_args(const std::string& directory) {
     return "-drive " + qemu_extra_arg("if=none,id=wsmpayload,driver=vvfat,dir=" + qemu_option_path(directory) +
         ",fat-type=16,label=WSMPAYLOAD,read-only=on") +

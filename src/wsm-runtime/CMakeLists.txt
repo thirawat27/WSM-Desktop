@@ -4,6 +4,7 @@ add_library(wsm-appman STATIC
     src/shell_integration.cpp
     src/provisioner.cpp
     src/runtime_host.cpp
+    src/usb_system_drives.cpp
     src/window_streamer.cpp
     src/setup_assistant.cpp
     src/runtime_storage.cpp
@@ -32,6 +33,7 @@ target_link_libraries(wsm-appman PUBLIC
     mf
     mfplat
     mfuuid
+    winmm
 )
 
 add_executable(wsm src/wsm_cli.cpp)

@@ -10,6 +10,7 @@
 #include "wsm/macos27.hpp"
 
 #include <windows.h>
+#include <mmsystem.h>
 #include <psapi.h>
 
 #include <chrono>
@@ -287,7 +288,8 @@ void RuntimeHost::apply_profile() {
     for (auto& c : d) if (c == '\\') c = '/';
     if (all.find("unix:" + d + "/wsm-cap.sock") == std::string::npos ||
         all.find("l2-cache-size=32M") == std::string::npos ||
-        has_work_disk() != (all.find("id=wsmwork") != std::string::npos)) {
+        has_work_disk() != (all.find("id=wsmwork") != std::string::npos) ||
+        (microphone() && windows_has_microphone()) != has_microphone_args(all)) {
         reims("set " + vm_ + " --extra-args \"" + wsm_extra_args() + "\"");
     }
     // The QEMU log, kept small (warnings only): without it WSM can't see the GPU being lost.
@@ -333,7 +335,22 @@ std::string RuntimeHost::wsm_extra_args() const {
                     " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-in.sock,server=on,wait=off") +
                     " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-cap.sock,server=on,wait=off");
     if (has_work_disk()) a += " " + work_disk_extra_args(vm_dir_ + "\\" + kWorkDisk);
+    if (microphone() && windows_has_microphone()) a += " " + microphone_extra_args();
     return a;
+}
+
+bool RuntimeHost::windows_has_microphone() { return waveInGetNumDevs() > 0; }
+
+bool RuntimeHost::microphone() const { return std::filesystem::exists(root_ + "\\runtime\\config\\microphone"); }
+
+bool RuntimeHost::set_microphone(bool on, std::string& err) {
+    const std::string mark = root_ + "\\runtime\\config\\microphone";
+    std::error_code ec;
+    if (on) std::ofstream(mark, std::ios::trunc) << "on\n";
+    else std::filesystem::remove(mark, ec);
+    if (microphone() == on) return true;
+    err = "WSM couldn't save this setting.";
+    return false;
 }
 
 bool RuntimeHost::has_work_disk() const {
