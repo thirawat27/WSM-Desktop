@@ -15,7 +15,10 @@ Not released yet.
 
 ## App windows
 
+- **The graphics card cuts the app windows out of the Mac screen now**, not the processor. On the test PC an animation runs at about 60 pictures a second, and WSM itself uses about a tenth of one core. This needs Windows 11 and GPU acceleration; otherwise the old way is used.
+- **No more pictures of other apps left behind in a window.** A window now only shows what is known to be its own. In three test runs with other apps opening, closing and changing places, about 3,200 pictures each, none had a part or the shadow of another app. Tried the same way, also without one: Safari, Chrome, Finder, Notes, Calendar, Photos, Music, Maps, Terminal, TextEdit, Calculator, System Settings and GitHub Desktop. The old way passed with six of them.
 - macOS now tells WSM which window a sheet, menu or bubble belongs to; WSM guessed it from their size before. Chrome's "Restore pages?" no longer has a taskbar button of its own.
+- One pointer instead of two: Windows shows it in the shape macOS asks for, and the Mac one no longer trails behind.
 - Each window keeps its own place. Moving one window no longer moves where the app's others go.
 - A window that is too large for the monitor is made to fit when it opens.
 - Resizing a window that is behind another one resizes the right window.
@@ -33,7 +36,8 @@ Not released yet.
 
 ## Known limits
 
-- When another app's window opens over a Mac window, its picture can stay behind in the covered window until that one comes to the front. Being worked on.
-- A Mac window covered by another one inside macOS has no new picture until it comes to the front.
+- App windows show the Mac screen 25 to 45 ms late. WSM needs that time to learn whether another window opened over them.
+- Where another Mac window lies over a window, and up to 80 points around it (its shadow), the window below keeps its older picture until it is uncovered.
+- macOS lets the colours of Mac windows further back shine through sidebars and some backgrounds. **Reduce transparency** in macOS turns that off ([Troubleshooting](TROUBLESHOOTING.md#app-windows)).
 - Network drives were tested with a simulated server that stops answering, not with a real NAS. Handing over USB devices through UsbDk wasn't tested.
 - Tested on one Windows 11 x64 PC with macOS 26.

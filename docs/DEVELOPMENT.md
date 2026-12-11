@@ -30,8 +30,14 @@ Without the WebView2 package, everything but `WsmManager` builds. To build one p
 
 1. A script in macOS lists its windows 20 times a second: place, size, order, and which window each belongs to.
 2. [`window_tree.hpp`](../src/wsm-runtime/include/wsm/window_tree.hpp) decides what gets a Windows window. A sheet, menu or bubble inside its window needs none. One that sticks out gets a window its owner owns: no taskbar button, and it moves and hides with the owner.
-3. QEMU sends what changed on the Mac screen. The streamer cuts each window's picture out of it, and keeps the last good one while windows change places ([`window_focus.hpp`](../src/wsm-runtime/include/wsm/window_focus.hpp)).
+3. The graphics device draws the Mac screen into a window that nobody sees: fully transparent, click-through, under everything. Windows passes its pictures on as textures, and [`screen_source.cpp`](../src/wsm-compositor/src/screen_source.cpp) and `present_screen` cut each app window out of them on the GPU. While windows change places, a window keeps its last good picture ([`window_focus.hpp`](../src/wsm-runtime/include/wsm/window_focus.hpp)).
 4. Mouse and keyboard go to the same point on the Mac screen. Moving a window happens on Windows alone; resizing drags the edge inside macOS.
+
+Where that isn't possible, QEMU sends the pictures over VNC and the processor cuts them up, as before: on Windows 10, without GPU acceleration, and when the Mac screen is larger than the monitor. `GET /api/stream/status` says which one is in use (`"pictures":"gpu"` or `"vnc"`).
+
+A window is on the Mac screen before WSM hears of it. So a picture waits until macOS' windows were looked at *after* it arrived, 25 to 45 ms, and the windows of all lists in between are cut out. The script in macOS looks about 75 times a second while something happens and sends the time of each look; [`report_clock.hpp`](../src/wsm-runtime/include/wsm/report_clock.hpp) relates that time to Windows' clock, so reports that were held up don't count as new. There is no exception for the window in use. [`picture_proof.hpp`](../src/wsm-runtime/include/wsm/picture_proof.hpp) decides which picture may fill the covered parts.
+
+The same script hides the Mac pointer, which would trail behind the one of Windows, and sends its shape for Windows to show.
 
 Limit: a Mac window that another one covers inside macOS has no new picture until it comes to the front.
 
@@ -47,6 +53,7 @@ $env:WSM_ROOT = 'D:\wsm-test'
 | Variable | Effect |
 |---|---|
 | `WSM_ROOT` | The WSM folder to use |
+| `WSM_GPU_WINDOWS=0` | Pictures through VNC, for comparing; applies when macOS starts |
 | `WSM_USB_LOG` | File for `wsm-usb.dll` to write what it does |
 | `WSM_USB_TEST_CAMERA=1` | Adds a camera with a moving test picture |
 | `WSM_STREAM_SCREENDUMPS=1` | Uses screen captures instead of the VNC stream after input |

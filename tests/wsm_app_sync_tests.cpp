@@ -17,6 +17,10 @@
 #include "wsm/runtime_desktop.hpp"
 #include "wsm/window_pixels.hpp"
 #include "wsm/input_batches.hpp"
+#include "wsm/compositor.hpp"
+#include "wsm/picture_proof.hpp"
+#include "wsm/report_clock.hpp"
+#include "wsm/visible_parts.hpp"
 #include "wsm/window_tree.hpp"
 #include "wsm/window_focus.hpp"
 #include "wsm/updater.hpp"
@@ -515,6 +519,79 @@ int main() {
         using wsm::runtime::waits_for_parent;
         CHECK(waits_for_parent(all[170], all, 100) && !waits_for_parent(all[170], all, 3000));
         CHECK(!waits_for_parent(all[153], all, 100) && !waits_for_parent(all[142], all, 100));
+    }
+    {
+        // Calculator opens over Chrome. Its pixels are there at 1000 ms, macOS' list says so at 1000 +
+        // `late`: whatever the delay, no picture with it in may be kept for Chrome.
+        {   // A picture is shown only after a look at the windows that was taken later.
+            wsm::runtime::ReportClock clock;
+            CHECK(clock.shown_until(5000) == INT64_MIN);
+            for (int i = 0; i < 200; ++i) clock.report(100 + i * 13, 5000 + i * 13 + 5 + i % 4);
+            const int64_t now = 5000 + 199 * 13 + 8;
+            CHECK(clock.shown_until(now) <= now - 10 && clock.shown_until(now) >= now - 30);
+            // The connection stalls; what it held up then arrives at once, and all of it is old.
+            const int64_t after = now + 900;
+            for (int i = 200; i < 206; ++i) clock.report(100 + i * 13, after);
+            CHECK(clock.shown_until(after) <= 5000 + 206 * 13 + 10);
+            CHECK(clock.shown_until(after + 500) <= 5000 + 206 * 13 + 10);
+            // Back to normal: the delay shrinks again.
+            for (int i = 280; i < 560; ++i) clock.report(100 + i * 13, 5000 + i * 13 + 5);
+            CHECK(clock.delay() < 40);
+            // macOS was paused for a minute (its clock stood still): known again at once.
+            const int64_t resumed = 5000 + 560 * 13 + 60000;
+            clock.report(100 + 560 * 13, resumed);
+            clock.report(100 + 561 * 13, resumed + 13);
+            CHECK(clock.shown_until(resumed + 13) >= resumed - 10);
+            CHECK(clock.shown_until(resumed + 20000) == resumed + 20000);
+        }
+        using wsm::runtime::PictureProof;
+        for (const int late : {20, 150, 400, 900, 3000}) {
+            PictureProof proof;
+            uint64_t reports = 100, change = 1;
+            int64_t changed = -5000, last_report = 0;
+            bool candidate_ghost = false, kept = false, kept_ghost = false;
+            for (int64_t now = 0; now < 8000; now += 16) {
+                // While an app starts, macOS is busy and no list comes at all.
+                const bool busy = now >= 1000 && now < 1000 + late;
+                if (!busy && now - last_report >= 60) {
+                    last_report = now;
+                    ++reports;
+                    if (now >= 1000 && change == 1) { ++change; changed = now; }
+                }
+                const bool ghost = now >= 1000 && change == 1;        // shown, not listed: not masked
+                switch (proof.next(reports, change, now - changed)) {
+                    case PictureProof::Step::Promote: kept = true; kept_ghost = candidate_ghost; candidate_ghost = ghost; break;
+                    case PictureProof::Step::Take: candidate_ghost = ghost; break;
+                    default: break;
+                }
+                CHECK(!kept_ghost);
+            }
+            CHECK(kept);
+        }
+        // A window that stands still: its one picture is proven after a few more lists, then nothing is left to do.
+        PictureProof still;
+        CHECK(!still.done());
+        CHECK(still.next(10, 1, 900) == PictureProof::Step::Take && !still.done());
+        CHECK(still.next(12, 1, 1000) == PictureProof::Step::Nothing && !still.done());
+        CHECK(still.next(14, 1, 1100) == PictureProof::Step::Promote && still.done());
+        still.new_picture();
+        CHECK(!still.done());
+        CHECK(still.next(16, 2, 10) == PictureProof::Step::Drop);
+    }
+    {
+        // What is left to copy of a window that others cover: every pixel once, none of theirs.
+        using R = wsm::compositor::RootlessCompositor::PixelRect;
+        const std::vector<R> covers[] = {{}, {{0, 0, 60, 40}}, {{10, 10, 20, 20}}, {{-5, -5, 8, 8}, {30, 5, 90, 20}, {10, 10, 40, 30}}};
+        for (const auto& c : covers) {
+            std::vector<int> times(60 * 40);
+            for (const auto& r : wsm::compositor::visible_parts(60, 40, c))
+                for (int y = r.y0; y < r.y1; ++y) for (int x = r.x0; x < r.x1; ++x) ++times[y * 60 + x];
+            for (int y = 0; y < 40; ++y) for (int x = 0; x < 60; ++x) {
+                bool under = false;
+                for (const auto& r : c) under = under || (x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1);
+                CHECK(times[y * 60 + x] == (under ? 0 : 1));
+            }
+        }
     }
     const fs::path password_file = root / "runtime" / "config" / "guest" / "password";
     const fs::path pending_file = root / "runtime" / "config" / "guest" / "password.pending";

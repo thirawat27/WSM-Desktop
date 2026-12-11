@@ -73,6 +73,27 @@ public:
                             uint32_t dirty_x = 0, uint32_t dirty_y = 0,
                             uint32_t dirty_w = 0, uint32_t dirty_h = 0);
 
+    // The GPU path: the Mac screen comes as a texture from the window reims-vgpu draws it into, and
+    // each app window is cut out of it on the GPU. `on_picture`: see screen_source.hpp.
+    struct PixelRect { int x0, y0, x1, y1; };
+    bool attach_screen(void* hwnd, std::function<void()> on_picture, std::string& err);
+    void detach_screen();
+    bool screen_size(int& width, int& height) const;      // false: no GPU path, or no picture yet
+    // Shows `from` (screen pixels). `covered` (in the window's pixels) belongs to other windows and
+    // keeps what this one last showed there. `keep` says what becomes of this picture
+    // (picture_proof.hpp): called when it is drawn, with `fresh` if the window starts from nothing
+    // and `other` if it isn't the picture shown before. Only pictures that arrived up to `until` (ms of the
+    // steady clock) are shown, and never an older one than before: `waiting` says that newer ones are still to come.
+    enum class Keep { Nothing, Take, Promote };
+    bool present_screen(uint64_t window_id, const PixelRect& from, const std::vector<PixelRect>& covered, float radius,
+                        const std::function<Keep(bool fresh, bool other)>& keep, int64_t until, bool& waiting);
+    int64_t next_picture_ms(int64_t after) const;         // see screen_source.hpp
+    // The pointer over app windows: one of Windows' own (IDC_...), or a picture (BGRA, not premultiplied).
+    void set_pointer(const wchar_t* standard);
+    void set_pointer(int width, int height, int hot_x, int hot_y, const std::vector<uint8_t>& bgra);
+    // A copy in main memory (BGRX), for finding title bars: ready a round after it was asked for.
+    bool read_screen(std::vector<uint8_t>& pixels, int& width, int& height);
+
     // Benchmarks real DirectComposition hardware frame submission latency (microseconds)
     struct PerfMetrics {
         uint64_t frames = 0;

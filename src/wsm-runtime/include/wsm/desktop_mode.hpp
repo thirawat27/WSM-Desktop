@@ -40,6 +40,19 @@ inline uint64_t app_windows_memory_mib(uint64_t current_mib, std::string_view sa
     return before && desktop_memory_mib(host_mib, before) == current_mib ? before : current_mib;
 }
 
+// App windows on the GPU: reims-vgpu draws the Mac screen into a window nobody sees, and Windows 11
+// hands its pictures over as textures. The guest takes that window's size, and Windows makes no
+// window larger than the monitor; then, and on Windows 10 (a yellow frame around the source), the
+// pictures come through VNC as before.
+inline bool gpu_app_windows(bool reims_graphics, unsigned windows_build, std::string_view resolution, int monitor_w, int monitor_h) {
+    const auto x = resolution.find('x');
+    if (!reims_graphics || windows_build < 22000 || x == std::string_view::npos) return false;
+    int w = 0, h = 0;
+    for (char c : resolution.substr(0, x)) { if (c < '0' || c > '9' || w > 99999) return false; w = w * 10 + (c - '0'); }
+    for (char c : resolution.substr(x + 1)) { if (c < '0' || c > '9' || h > 99999) return false; h = h * 10 + (c - '0'); }
+    return w > 0 && h > 0 && w <= monitor_w && h + 48 <= monitor_h;       // 48: its title bar
+}
+
 // "<width>x<height>": width a multiple of 16 and height even, as reims-vgpu rounds them.
 inline bool valid_display_resolution(std::string_view text) {
     const auto x = text.find('x');

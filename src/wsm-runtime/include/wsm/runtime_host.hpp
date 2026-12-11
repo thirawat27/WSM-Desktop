@@ -56,6 +56,7 @@ public:
     // The Mac screen's size, "<width>x<height>" (vm.toml [display] resolution), applied at the
     // next start. macOS draws a sharp HiDPI desktop on its own from 3840 pixels wide. The runtime's
     // display has no window, so the size also goes to reims-vgpu as REIMS_VGPU_HEADLESS_MODE.
+    bool gpu_windows() const;           // app windows through the GPU (desktop_mode.hpp)
     std::string display_resolution() const;
     bool set_display_resolution(const std::string& resolution, std::string& err);
     // Full desktop (desktop_mode.hpp): macOS's whole screen in a window of its own. The runtime must

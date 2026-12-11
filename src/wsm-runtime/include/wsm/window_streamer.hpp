@@ -11,6 +11,8 @@
 //     as normal HID input. Windows Ctrl is sent as Command, so Ctrl+C/V/S work as expected.
 // Limits (honest): frame rate is bounded by screendump (~5-10 fps); windows that overlap
 // inside the runtime show whatever is on top there; the macOS menu bar is not mirrored yet.
+#include "wsm/picture_proof.hpp"
+#include "wsm/report_clock.hpp"
 #include "wsm/window_tree.hpp"
 #include "wsm/guest_network.hpp"
 #include "wsm/compositor.hpp"
@@ -105,6 +107,10 @@ public:
     // QEMU's VNC server for the runtime's screen (localhost only): -vnc 127.0.0.1:15
     static constexpr uint16_t kVncPort = 5915;
     bool vnc_live() const noexcept { return vnc_live_.load(); }
+    // The window reims-vgpu draws the Mac screen into (null: there is none). App windows are then
+    // cut out of it on the GPU; without it their pictures come through VNC.
+    void set_screen_window(void* hwnd);
+    bool gpu_live() const { int w = 0, h = 0; return compositor_.screen_size(w, h); }
 
 private:
     // Window levels below the Dock's (20) are app windows: normal (0), floating panels (3),
@@ -141,8 +147,27 @@ private:
     struct PixelArea { int x, y, w, h; };
     static PixelArea area_of(const GuestWin& g, double sx, double sy, int fw, int fh);
     bool holds_picture(const GuestWin& g, const std::vector<GuestWin>& list, bool shown, bool user_resizing);
+    // Shows every window from the Mac screen on the GPU; those that had to wait go into `redo`.
+    void present_from_gpu(const std::vector<GuestWin>& list, const std::vector<GuestWin>& every, const std::set<uint32_t>& fullscreen, uint64_t resizing,
+                          std::set<uint32_t>& shown, std::set<uint32_t>& redo);
     struct Rc { int x0, y0, x1, y1; };
     static std::vector<Rc> covering(const GuestWin& g, const std::vector<GuestWin>& list, double sx, double sy, int px, int py, int pw, int ph);
+    // For picture_proof.hpp: lists received from macOS, and how many of them changed something.
+    std::atomic<uint64_t> reports_{0}, list_changes_{0};
+    std::map<uint32_t, PictureProof> proofs_;     // capture thread
+    // The window the user points at or types into: it shows every picture at once. All others wait
+    // until macOS has listed its windows again after the picture (see present_from_gpu).
+    ReportClock clock_; std::mutex clock_mu_;     // which pictures may be shown
+    int64_t shown_until(int64_t now);
+    int64_t shown_delay();
+    void take_pointer(const std::string& line);
+    struct PastList { uint64_t change; int64_t until_ms; std::vector<GuestWin> list; };
+    std::deque<PastList> past_lists_;             // capture thread
+    void remember_list(const std::vector<GuestWin>& every);
+    // `covering` with the windows of the last moments as well.
+    std::vector<Rc> covering_lately(const GuestWin& g, const std::vector<GuestWin>& every, double sx, double sy, int px, int py, int pw, int ph) const;
+    int64_t last_gpu_round_ms_ = 0;               // capture thread
+    std::atomic<bool> screen_changed_{false};     // a new picture since the last round
     void menubar_loop();
     // Screendumps on their own thread while the user interacts: the next frame is captured
     // while the current one is cropped and presented (was strictly one after the other:
@@ -220,8 +245,8 @@ private:
     std::atomic<int64_t> diag_dump_ms_{0}, diag_lat_ms_{0}, diag_cycle_ms_{0};
     std::atomic<bool> diag_wait_{false};
 public:
-    std::string latency_json() const {
-        return "{\"dump_ms\":" + std::to_string(diag_dump_ms_.load()) + ",\"input_to_frame_ms\":" + std::to_string(diag_lat_ms_.load()) + ",\"cycle_ms\":" + std::to_string(diag_cycle_ms_.load()) + "}";
+    std::string latency_json() {
+        return "{\"dump_ms\":" + std::to_string(diag_dump_ms_.load()) + ",\"input_to_frame_ms\":" + std::to_string(diag_lat_ms_.load()) + ",\"cycle_ms\":" + std::to_string(diag_cycle_ms_.load()) + ",\"proof_ms\":" + std::to_string(shown_delay()) + "}";
     }
 private:
     mutable std::atomic<int64_t> last_activity_ms_{0};

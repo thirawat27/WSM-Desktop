@@ -20,6 +20,7 @@ Find what you see, then try the steps in order.
 |---|---|
 | Everything is too big or too small | **Settings > General > Mac app size** |
 | The picture lags | Close Mac apps you don't use; give macOS more cores; plug a laptop in |
+| A sidebar or background is tinted with the colour of another Mac window | macOS draws it see-through. In macOS, turn on **System Settings > Accessibility > Display > Reduce transparency** |
 | A key seems stuck | Press and release it once inside the Mac window |
 | An app doesn't open | Open it under **Full desktop**: it may be waiting for an answer there |
 

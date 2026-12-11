@@ -48,6 +48,14 @@ int main() {
     CHECK(!valid_display_resolution("x1080"));
     CHECK(!valid_display_resolution("99999999999x1080"));
 
+    // App windows through the GPU: Windows 11, GPU acceleration, and a Mac screen the monitor has room for.
+    CHECK(gpu_app_windows(true, 26300, "1920x1080", 1920, 1200));
+    CHECK(!gpu_app_windows(true, 26300, "1920x1200", 1920, 1200));
+    CHECK(!gpu_app_windows(true, 26300, "3840x2160", 1920, 1200));
+    CHECK(!gpu_app_windows(true, 19045, "1920x1080", 1920, 1200));
+    CHECK(!gpu_app_windows(false, 26300, "1920x1080", 1920, 1200));
+    CHECK(!gpu_app_windows(true, 26300, "", 1920, 1200) && !gpu_app_windows(true, 26300, "x", 1920, 1200));
+
     // The desktop is never paused for having no streamed app windows.
     CHECK(runtime_idle_ready(true, true, 0, false, 200000));
     CHECK(!runtime_idle_ready(true, true, 0, false, 200000, true));

@@ -1,5 +1,7 @@
 #include "wsm/compositor.hpp"
 #include "wsm/window_viewport.hpp"
+#include "wsm/visible_parts.hpp"
+#include "screen_source.hpp"
 
 #include <windows.h>
 #include <windowsx.h>
@@ -40,6 +42,7 @@ constexpr UINT WM_WSM_DESTROY          = WM_APP + 2;
 constexpr UINT WM_WSM_QUIT             = WM_APP + 3;
 constexpr UINT WM_WSM_RESCALE          = WM_APP + 4;   // UI scale changed: re-place every window
 constexpr UINT WM_WSM_FULLSCREEN       = WM_APP + 5;   // wParam window id, lParam 1 = on (set_fullscreen)
+constexpr UINT WM_WSM_POINTER          = WM_APP + 6;   // lParam: the cursor, wParam 1 = made by set_pointer
 
 std::wstring utf8_to_wide(const std::string& s) {
     if (s.empty()) return {};
@@ -87,6 +90,13 @@ struct WindowEntry {
     ComPtr<IDCompositionSurface> background_surface;
     uint32_t surface_w = 0;
     uint32_t surface_h = 0;
+    // GPU path. What is under another window comes from `known`: the window's picture from before
+    // anything covered it. `taken` is the next one, until macOS' window list has proven it.
+    ComPtr<ID3D11Texture2D> known, taken;
+    bool have_known = false;
+    uint64_t picture = 0;          // the number of the Mac screen's picture it shows
+    float clip_radius = -1;
+    ComPtr<IDCompositionRectangleClip> clip;
 };
 
 struct CreateUpdatePayload {
@@ -134,6 +144,8 @@ struct RootlessCompositor::Impl {
     std::thread pump_thread;
     DWORD pump_thread_id = 0;
     HWND control_hwnd = nullptr;
+    HCURSOR pointer = nullptr;                      // over app windows; null: the arrow. Pump thread
+    bool pointer_ours = false;                      // made by set_pointer, to be destroyed
 
     ComPtr<ID3D11Device> d3d_device;
     ComPtr<ID3D11DeviceContext> d3d_context;
@@ -147,6 +159,38 @@ struct RootlessCompositor::Impl {
     std::atomic<float> frame_density{1.0f}; // frame pixels per runtime point
     std::unordered_map<uint64_t, std::unique_ptr<WindowEntry>> windows;
     std::unordered_map<HWND, uint64_t> hwnd_to_id;
+    ScreenSource screen;
+    mutable std::mutex screen_mu;              // attach, detach
+    ComPtr<ID3D11Texture2D> readback;
+    UINT readback_w = 0, readback_h = 0;
+    bool readback_pending = false;
+
+    ComPtr<ID3D11Texture2D> window_texture(UINT w, UINT h) {
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width = w; d.Height = h; d.MipLevels = d.ArraySize = 1;
+        d.Format = DXGI_FORMAT_B8G8R8A8_UNORM; d.SampleDesc.Count = 1; d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        ComPtr<ID3D11Texture2D> t;
+        d3d_device->CreateTexture2D(&d, nullptr, &t);
+        return t;
+    }
+
+    // macOS' round corners: outside them the screen shows the desktop.
+    void clip_corners(WindowEntry& e, float radius) {
+        if (e.clip_radius == radius) return;
+        if (radius < 1) { e.dcomp_visual->SetClip(static_cast<IDCompositionClip*>(nullptr)); e.clip.Reset(); }
+        else {
+            if (FAILED(dcomp_device->CreateRectangleClip(&e.clip))) return;
+            e.clip->SetLeft(0.0f); e.clip->SetTop(0.0f);
+            e.clip->SetRight(static_cast<float>(e.surface_w)); e.clip->SetBottom(static_cast<float>(e.surface_h));
+            e.clip->SetTopLeftRadiusX(radius); e.clip->SetTopLeftRadiusY(radius);
+            e.clip->SetTopRightRadiusX(radius); e.clip->SetTopRightRadiusY(radius);
+            e.clip->SetBottomLeftRadiusX(radius); e.clip->SetBottomLeftRadiusY(radius);
+            e.clip->SetBottomRightRadiusX(radius); e.clip->SetBottomRightRadiusY(radius);
+            e.dcomp_visual->SetClip(e.clip.Get());
+        }
+        e.clip_radius = radius;
+        dcomp_device->Commit();
+    }
 
     bool init_d3d_and_dcomp(std::string& err) {
         UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
@@ -412,6 +456,19 @@ struct RootlessCompositor::Impl {
                 uint64_t wid = static_cast<uint64_t>(wParam);
                 self->handle_destroy(wid);
                 return 0;
+            } else if (msg == WM_WSM_POINTER) {
+                const HCURSOR old = self->pointer_ours ? self->pointer : nullptr;
+                self->pointer = reinterpret_cast<HCURSOR>(lParam);
+                self->pointer_ours = wParam != 0;
+                POINT at{};
+                GetCursorPos(&at);
+                const HWND under = WindowFromPoint(at);
+                if (under && GetWindowThreadProcessId(under, nullptr) == GetCurrentThreadId()) {
+                    const LRESULT part = SendMessageW(under, WM_NCHITTEST, 0, MAKELPARAM(at.x, at.y));
+                    if (part == HTCLIENT || part == HTCAPTION) SetCursor(self->pointer);
+                }
+                if (old) DestroyCursor(old);
+                return 0;
             } else if (msg == WM_WSM_QUIT) {
                 PostQuitMessage(0);
                 return 0;
@@ -495,6 +552,9 @@ struct RootlessCompositor::Impl {
                 }
                 break;
             }
+            case WM_SETCURSOR:
+                if ((LOWORD(lParam) == HTCLIENT || LOWORD(lParam) == HTCAPTION) && self->pointer) { SetCursor(self->pointer); return TRUE; }
+                break;
             case WM_NCHITTEST:
                 if (self->callbacks.hit_caption && (GetWindowLongW(hwnd, GWL_STYLE) & WS_POPUP) &&
                     !(GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE)) {
@@ -1000,6 +1060,7 @@ bool RootlessCompositor::present_bgra_frame(uint64_t window_id, uint32_t width, 
     auto& entry = *it->second;
 
     if (!impl_->ensure_swapchain(entry, width, height)) return false;
+    impl_->clip_corners(entry, 0);      // these pixels have their corners cut already
 
     ComPtr<ID3D11Texture2D> backbuffer;
     if (FAILED(entry.swap_chain->GetBuffer(0, IID_PPV_ARGS(&backbuffer)))) return false;
@@ -1035,6 +1096,149 @@ bool RootlessCompositor::present_bgra_frame(uint64_t window_id, uint32_t width, 
         entry.frames_presented++;
         return true;
     }
+    return false;
+}
+
+bool RootlessCompositor::attach_screen(void* hwnd, std::function<void()> on_picture, std::string& err) {
+    std::lock_guard<std::mutex> lock(impl_->screen_mu);
+    if (impl_->screen.window() == hwnd) return true;
+    return impl_->screen.start(impl_->d3d_device.Get(), static_cast<HWND>(hwnd), std::move(on_picture), err);
+}
+
+void RootlessCompositor::detach_screen() {
+    std::lock_guard<std::mutex> lock(impl_->screen_mu);
+    impl_->screen.stop();
+    impl_->readback_pending = false;
+    std::lock_guard<std::recursive_mutex> windows_lock(impl_->mutex);
+    for (auto& [id, w] : impl_->windows) w->picture = 0;       // the next screen counts from one
+}
+
+bool RootlessCompositor::screen_size(int& width, int& height) const {
+    std::lock_guard<std::mutex> lock(impl_->screen_mu);
+    return impl_->screen.window() && impl_->screen.with_picture([&](ID3D11Texture2D*, UINT w, UINT h, const auto&) {
+        width = static_cast<int>(w); height = static_cast<int>(h);
+    });
+}
+
+bool RootlessCompositor::present_screen(uint64_t window_id, const PixelRect& from, const std::vector<PixelRect>& covered,
+                                        float radius, const std::function<Keep(bool fresh, bool other)>& keep, int64_t until, bool& waiting) {
+    waiting = false;
+    const int w = from.x1 - from.x0, h = from.y1 - from.y0;
+    if (w <= 0 || h <= 0 || from.x0 < 0 || from.y0 < 0) return false;
+    std::lock_guard<std::mutex> screen_lock(impl_->screen_mu);
+    std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
+    const auto it = impl_->windows.find(window_id);
+    if (it == impl_->windows.end()) return false;
+    auto& e = *it->second;
+    bool fresh = false;
+    const bool resized = e.surface_w != static_cast<uint32_t>(w) || e.surface_h != static_cast<uint32_t>(h);
+    if (!impl_->ensure_swapchain(e, w, h)) return false;
+    if (resized || !e.known) {
+        e.known = impl_->window_texture(w, h);
+        e.taken = impl_->window_texture(w, h);
+        e.have_known = false;
+        fresh = true;
+        e.clip_radius = -1;
+        if (!e.known || !e.taken) { e.known.Reset(); return false; }
+    }
+    impl_->clip_corners(e, radius);
+    ComPtr<ID3D11Texture2D> back;
+    if (FAILED(e.swap_chain->GetBuffer(0, IID_PPV_ARGS(&back)))) return false;
+    ID3D11DeviceContext* c = impl_->d3d_context.Get();
+    bool skip = false, other = false;
+    const bool drawn = impl_->screen.with_picture([&](ID3D11Texture2D* shot, UINT sw, UINT sh, const ScreenSource::Which& which) {
+        waiting = !which.newest;
+        if (from.x1 > static_cast<int>(sw) || from.y1 > static_cast<int>(sh)) return;
+        if (which.number < e.picture) { skip = true; return; }
+        other = which.number != e.picture;
+        e.picture = which.number;
+        if (covered.empty() || !e.have_known) {
+            const D3D11_BOX box{static_cast<UINT>(from.x0), static_cast<UINT>(from.y0), 0, static_cast<UINT>(from.x1), static_cast<UINT>(from.y1), 1};
+            c->CopySubresourceRegion(back.Get(), 0, 0, 0, 0, shot, 0, &box);
+            if (covered.empty()) return;
+            // Covered since it opened: plain grey instead of another app's picture.
+            for (const auto& r : covered) {
+                const std::vector<uint32_t> grey(static_cast<size_t>(r.x1 - r.x0) * (r.y1 - r.y0), 0xFFECECECu);
+                const D3D11_BOX to{static_cast<UINT>(r.x0), static_cast<UINT>(r.y0), 0, static_cast<UINT>(r.x1), static_cast<UINT>(r.y1), 1};
+                c->UpdateSubresource(back.Get(), 0, &to, grey.data(), static_cast<UINT>(r.x1 - r.x0) * 4, 0);
+            }
+            return;
+        }
+        c->CopyResource(back.Get(), e.known.Get());
+        for (const auto& r : visible_parts(w, h, covered)) {
+            const D3D11_BOX box{static_cast<UINT>(from.x0 + r.x0), static_cast<UINT>(from.y0 + r.y0), 0,
+                                static_cast<UINT>(from.x0 + r.x1), static_cast<UINT>(from.y0 + r.y1), 1};
+            c->CopySubresourceRegion(back.Get(), 0, static_cast<UINT>(r.x0), static_cast<UINT>(r.y0), 0, shot, 0, &box);
+        }
+    }, until);
+    if (!drawn || skip) { waiting = true; return false; }
+    const Keep step = keep(fresh, other);
+    if (step == Keep::Promote) { std::swap(e.known, e.taken); e.have_known = true; }
+    if (step != Keep::Nothing) c->CopyResource(e.taken.Get(), back.Get());
+    if (FAILED(e.swap_chain->Present(0, 0))) return false;
+    e.frames_presented++;
+    return true;
+}
+
+int64_t RootlessCompositor::next_picture_ms(int64_t after) const {
+    std::lock_guard<std::mutex> lock(impl_->screen_mu);
+    return impl_->screen.next_picture_ms(after);
+}
+
+void RootlessCompositor::set_pointer(const wchar_t* standard) {
+    if (impl_->control_hwnd) PostMessageW(impl_->control_hwnd, WM_WSM_POINTER, 0, reinterpret_cast<LPARAM>(LoadCursorW(nullptr, standard)));
+}
+
+void RootlessCompositor::set_pointer(int width, int height, int hot_x, int hot_y, const std::vector<uint8_t>& bgra) {
+    if (!impl_->control_hwnd || width <= 0 || height <= 0 || width > 512 || height > 512 || bgra.size() != static_cast<size_t>(width) * height * 4) return;
+    BITMAPV5HEADER h{};
+    h.bV5Size = sizeof h; h.bV5Width = width; h.bV5Height = -height; h.bV5Planes = 1; h.bV5BitCount = 32;
+    h.bV5Compression = BI_BITFIELDS;
+    h.bV5RedMask = 0xff0000; h.bV5GreenMask = 0xff00; h.bV5BlueMask = 0xff; h.bV5AlphaMask = 0xff000000;
+    void* bits = nullptr;
+    ICONINFO i{};
+    i.hbmColor = CreateDIBSection(nullptr, reinterpret_cast<BITMAPINFO*>(&h), DIB_RGB_COLORS, &bits, nullptr, 0);
+    i.hbmMask = CreateBitmap(width, height, 1, 1, nullptr);
+    i.xHotspot = static_cast<DWORD>(std::clamp(hot_x, 0, width - 1)); i.yHotspot = static_cast<DWORD>(std::clamp(hot_y, 0, height - 1));
+    HCURSOR made = nullptr;
+    if (i.hbmColor && i.hbmMask) { std::memcpy(bits, bgra.data(), bgra.size()); made = reinterpret_cast<HCURSOR>(CreateIconIndirect(&i)); }
+    if (i.hbmColor) DeleteObject(i.hbmColor);
+    if (i.hbmMask) DeleteObject(i.hbmMask);
+    if (made && !PostMessageW(impl_->control_hwnd, WM_WSM_POINTER, 1, reinterpret_cast<LPARAM>(made))) DestroyCursor(made);
+}
+
+bool RootlessCompositor::read_screen(std::vector<uint8_t>& pixels, int& width, int& height) {
+    std::lock_guard<std::mutex> lock(impl_->screen_mu);
+    ID3D11DeviceContext* c = impl_->d3d_context.Get();
+    bool ready = false;
+    if (impl_->readback_pending) {
+        D3D11_MAPPED_SUBRESOURCE m{};
+        const HRESULT hr = c->Map(impl_->readback.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m);
+        if (hr == DXGI_ERROR_WAS_STILL_DRAWING) return false;
+        if (SUCCEEDED(hr)) {
+            width = static_cast<int>(impl_->readback_w); height = static_cast<int>(impl_->readback_h);
+            const size_t stride = static_cast<size_t>(width) * 4;
+            pixels.resize(stride * height);
+            for (int y = 0; y < height; ++y)
+                std::memcpy(&pixels[y * stride], static_cast<const uint8_t*>(m.pData) + static_cast<size_t>(y) * m.RowPitch, stride);
+            c->Unmap(impl_->readback.Get(), 0);
+            ready = true;
+        }
+        impl_->readback_pending = false;
+        return ready;
+    }
+    impl_->screen.with_picture([&](ID3D11Texture2D* shot, UINT w, UINT h, const auto&) {
+        if (!impl_->readback || impl_->readback_w != w || impl_->readback_h != h) {
+            D3D11_TEXTURE2D_DESC d{};
+            shot->GetDesc(&d);
+            d.BindFlags = 0; d.Usage = D3D11_USAGE_STAGING; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            impl_->readback.Reset();
+            if (FAILED(impl_->d3d_device->CreateTexture2D(&d, nullptr, &impl_->readback))) return;
+            impl_->readback_w = w; impl_->readback_h = h;
+        }
+        c->CopyResource(impl_->readback.Get(), shot);
+        impl_->readback_pending = true;
+    });
     return false;
 }
 

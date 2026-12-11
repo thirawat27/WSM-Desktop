@@ -101,4 +101,25 @@ std::string dib_of_png(const std::string& png) {
     return dib;
 }
 
+std::vector<uint8_t> bgra_of_png(const std::string& png, int& width, int& height, int most) {
+    if (png.size() < 8 || png.size() > 0x7fffffff) return {};
+    Com com;
+    const auto f = factory();
+    ComPtr<IWICStream> stream;
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    ComPtr<IWICFormatConverter> rows;
+    UINT w = 0, h = 0;
+    if (!f || FAILED(f->CreateStream(&stream)) ||
+        FAILED(stream->InitializeFromMemory(reinterpret_cast<BYTE*>(const_cast<char*>(png.data())), static_cast<DWORD>(png.size()))) ||
+        FAILED(f->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder)) ||
+        FAILED(decoder->GetFrame(0, &frame)) || FAILED(frame->GetSize(&w, &h)) || !w || !h ||
+        w > static_cast<UINT>(most) || h > static_cast<UINT>(most) || FAILED(f->CreateFormatConverter(&rows)) ||
+        FAILED(rows->Initialize(frame.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))) return {};
+    std::vector<uint8_t> px(static_cast<size_t>(w) * h * 4);
+    if (FAILED(rows->CopyPixels(nullptr, w * 4, static_cast<UINT>(px.size()), px.data()))) return {};
+    width = static_cast<int>(w); height = static_cast<int>(h);
+    return px;
+}
+
 }  // namespace wsm::services

@@ -16,6 +16,9 @@ One PC: Windows 11, RTX 4050 Laptop, macOS 26 with 3.5 GB. Your numbers will dif
 |---|---|
 | macOS answers after a cold start | 19 s |
 | Ready after a 45 s pause | 3 s |
+| App window with an animation | About 60 pictures a second |
+| From a key press to the changed page in Chrome | 63 ms (median of 120) |
+| Processor time of WSM during that animation | 12 % of one core |
 | Camera at 1080p | 29 pictures a second |
 | Connecting or disconnecting a camera | 0.1 s |
 | Finding a site from macOS | 38 to 61 ms |

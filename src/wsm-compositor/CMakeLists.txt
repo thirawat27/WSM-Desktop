@@ -1,5 +1,6 @@
 add_library(wsm-compositor STATIC
     src/compositor.cpp
+    src/screen_source.cpp
 )
 
 target_include_directories(wsm-compositor PUBLIC

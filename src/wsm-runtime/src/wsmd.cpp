@@ -384,6 +384,7 @@ bool export_diagnostics(const std::string& root, std::string& out_path) {
 // The macOS runtime must stay invisible: any top-level window owned by a QEMU process is hidden.
 // Full desktop mode: macOS's own window is what the user works in, so it is left alone.
 std::atomic<bool> g_full_desktop{false};
+std::atomic<HWND> g_screen_window{nullptr};     // where reims-vgpu draws the Mac screen for app windows
 
 // Brings macOS's desktop window to the front (opened again, or an app opened from WSM).
 void show_runtime_desktop(DWORD runtime_pid) {
@@ -434,8 +435,20 @@ void hide_runtime_windows_once() {
             if (wcscmp(cls, L"IME") == 0 || wcscmp(cls, L"MSCTFIME UI") == 0) continue;
             RECT r{}; GetWindowRect(h, &r);
             LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
-            if ((ex & WS_EX_TOOLWINDOW) && r.left <= -30000) continue;  // already parked
+            if ((ex & WS_EX_TOOLWINDOW) && r.left <= -30000 && wcscmp(cls, L"SDL_app") != 0) continue;  // already parked
             ex = (ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) & ~WS_EX_APPWINDOW;
+            if (wcscmp(cls, L"SDL_app") == 0) {
+                // Windows stops drawing a window off the screen or minimized, and app windows are
+                // cut from this one: it stays on the desktop, fully transparent, under everything.
+                g_screen_window.store(h);
+                if (IsIconic(h)) ShowWindow(h, SW_SHOWNOACTIVATE);
+                if ((GetWindowLongPtrW(h, GWL_EXSTYLE) & (WS_EX_LAYERED | WS_EX_TOOLWINDOW)) == (WS_EX_LAYERED | WS_EX_TOOLWINDOW) &&
+                    r.left == 0 && r.top == 0) continue;
+                SetWindowLongPtrW(h, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+                SetLayeredWindowAttributes(h, 0, 0, LWA_ALPHA);
+                SetWindowPos(h, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                continue;
+            }
             SetWindowLongPtrW(h, GWL_EXSTYLE, ex);
             SetWindowPos(h, HWND_BOTTOM, -32000, -32000, r.right - r.left, r.bottom - r.top,
                          SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
@@ -1182,7 +1195,15 @@ int main() {
         MSG m;
         while (GetMessageW(&m, nullptr, 0, 0) > 0) DispatchMessageW(&m);
     }).detach();
-    std::thread([] { for (;;) { hide_runtime_windows_once(); Sleep(400); } }).detach();
+    std::thread([&streamer] {
+        for (;;) {
+            hide_runtime_windows_once();
+            HWND h = g_screen_window.load();
+            if (h && !IsWindow(h)) { g_screen_window.store(nullptr); h = nullptr; }
+            streamer.set_screen_window(streamer.watching() && !g_full_desktop.load() ? h : nullptr);
+            Sleep(400);
+        }
+    }).detach();
 
     // Windows shutting down or restarting: shut macOS down properly first. Killing it mid-flight
     // marks its disk dirty, and the next start then spends many minutes checking the disk.
@@ -2134,7 +2155,8 @@ int main() {
                                  ",\"launching\":" + (streamer.launching() ? "true" : "false") +
                                  ",\"setup_active\":" + (streamer.setup_active() ? "true" : "false") +
                                  ",\"setup_needs_attention\":" + (streamer.setup_needs_attention() ? "true" : "false") +
-                                 ",\"windows\":" + std::to_string(streamer.window_count()) +
+                                 ",\"pictures\":\"" + (g_full_desktop.load() ? "none" : streamer.gpu_live() ? "gpu" : streamer.vnc_live() ? "vnc" : "screendump") +
+                                 "\",\"windows\":" + std::to_string(streamer.window_count()) +
                                  ",\"frames\":" + std::to_string(streamer.frames_presented()) +
                                  ",\"transport\":\"" + (streamer.vnc_live() ? "vnc" : "screendump") + "\"}");
         } else if (method == "GET" && path == "/api/stream/latency") {

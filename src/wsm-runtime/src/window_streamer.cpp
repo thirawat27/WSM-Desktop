@@ -12,8 +12,10 @@
 #include "wsm/host_probe.hpp"
 #include "wsm/webdav_server.hpp"
 #include "wsm/host_timezone.hpp"
+#include "wsm/clipboard_image.hpp"
 #include "wsm/guest_ssh_probe.hpp"
 
+#include <iostream>
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
@@ -85,8 +87,8 @@ int64_t now_ms() {
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-// Runtime-side window reporter. Prints "S <w> <h>" once, then "W <list>" whenever the set of
-// windows or their geometry changes ("K" as a keepalive otherwise). Entries are
+// Runtime-side window reporter. Prints "S <w> <h>" once, then "W <time> <list>" whenever the
+// set of windows or their geometry changes ("K <time>" or "T <time>" otherwise). Entries are
 // wid|pid|layer|x|y|w|h|owner|bundle|parent, separated by ';'. Runs until the SSH session closes.
 const char* kWindowScript = R"JXA(
 ObjC.import('CoreGraphics'); ObjC.import('AppKit');
@@ -154,6 +156,55 @@ function bid(pid) {
   if (b) bundles[pid] = b; return b;
 }
 var last = "", n = 0, lastSetup = null;
+// Each line that says something about the windows carries the time before macOS was asked
+// (report_clock.hpp): "T" means no window came, went or changed places since the last list.
+var info0 = $.NSProcessInfo.processInfo;
+function uptime() { return info0.systemUptime * 1000; }
+// A third of the time of the whole list.
+function numbers() { return ObjC.unwrap($.NSWindow.windowNumbersWithOptions(1).componentsJoinedByString(",")); }
+var ids = "", changed = 0, full = -1000, pbAt = 0;
+ObjC.bindFunction("CGEventSourceSecondsSinceLastEventType", ["double", ["int", "unsigned int"]]);
+// App windows: Windows shows the pointer. A second one in the pictures would trail behind it. macOS
+// shows its own again when this process ends. The host gets the shape: a name, or a picture.
+var pointer = !DESKTOP, seed = -1, seenAt = 0, shapes = [];
+if (pointer) try {
+  ObjC.bindFunction("CGSMainConnectionID", ["int", []]);
+  ObjC.bindFunction("CGSSetConnectionProperty", ["int", ["int", "int", "id", "id"]]);
+  ObjC.bindFunction("CGSCurrentCursorSeed", ["int", []]);
+  var cid = $.CGSMainConnectionID();
+  $.CGSSetConnectionProperty(cid, cid, $("SetsCursorInBackground"), $.NSNumber.numberWithBool(true));
+  $.CGDisplayHideCursor($.CGMainDisplayID());
+  [["no", "operationNotAllowedCursor"], ["hand", "pointingHandCursor"], ["cross", "crosshairCursor"],
+   ["we", "resizeLeftRightCursor"], ["we", "resizeLeftCursor"], ["we", "resizeRightCursor"], ["we", "columnResizeCursor"],
+   ["ns", "resizeUpDownCursor"], ["ns", "resizeUpCursor"], ["ns", "resizeDownCursor"], ["ns", "rowResizeCursor"]].forEach(function (s) {
+    var c = $.NSCursor[s[1]];
+    if (c && !c.isNil()) shapes.push([s[0], c.image.TIFFRepresentation]);
+  });
+} catch (e) { pointer = false; }
+function tellPointer(t) {
+  if (!pointer) return;
+  try {
+    if (t - seenAt > 1000) { seenAt = t; if ($.CGCursorIsVisible()) $.CGDisplayHideCursor($.CGMainDisplayID()); }
+    var now = $.CGSCurrentCursorSeed();
+    if (now === seed) return;
+    seed = now;
+    var c = $.NSCursor.currentSystemCursor;
+    if (!c || c.isNil()) return;
+    var im = c.image, s = im.size, h = c.hotSpot, data = im.TIFFRepresentation;
+    for (var i = 0; i < shapes.length; i++) if (shapes[i][1].isEqualToData(data)) { out("Q " + shapes[i][0]); return; }
+    if (s.width == 28 && s.height == 40 && h.x == 5 && h.y == 5) { out("Q arrow"); return; }
+    var W = Math.round(s.width * SCALE), H = Math.round(s.height * SCALE);
+    if (W < 1 || H < 1 || W > 256 || H > 256) { out("Q arrow"); return; }
+    var rep = $.NSBitmapImageRep.alloc.initWithBitmapDataPlanesPixelsWidePixelsHighBitsPerSampleSamplesPerPixelHasAlphaIsPlanarColorSpaceNameBytesPerRowBitsPerPixel(
+      null, W, H, 8, 4, true, false, "NSDeviceRGBColorSpace", 0, 0), g = $.NSGraphicsContext;
+    g.saveGraphicsState;
+    g.setCurrentContext(g.graphicsContextWithBitmapImageRep(rep));
+    im.drawInRectFromRectOperationFraction($.NSMakeRect(0, 0, W, H), $.NSZeroRect, 2, 1);
+    g.restoreGraphicsState;
+    out("Q image " + Math.round(h.x * SCALE) + " " + Math.round(h.y * SCALE) + " " +
+        ObjC.unwrap(rep.representationUsingTypeProperties(4, $()).base64EncodedStringWithOptions(0)));
+  } catch (e) { out("Q arrow"); }
+}
 // Full desktop: nothing is streamed, so only the clipboard and Setup Assistant are watched, and
 // WindowServer isn't asked for its window list 20 times a second.
 var desk = DESKTOP;
@@ -181,18 +232,27 @@ function pbOther() {
   return false;
 }
 while (true) {
-  if (++pbTick % (desk ? 1 : 6) == 0) {
+  var t = uptime();
+  if (desk || t - pbAt >= 400) {
+    ++pbTick; pbAt = t;
     var done = false;
     try { done = pbOther(); } catch (e) {}
-    var t = pbText(), key = t ? t.length + ":" + t.hash : "";
+    var text = pbText(), key = text ? text.length + ":" + text.hash : "";
     if (done) pbKey = key;
     if (key != pbKey) {                           // the app copied something: send it to Windows
       pbKey = key;
-      if (t && t.length > 0 && t.length < 1000000)
-        out("C " + ObjC.unwrap(t.dataUsingEncoding($.NSUTF8StringEncoding).base64EncodedStringWithOptions(0)));
+      if (text && text.length > 0 && text.length < 1000000)
+        out("C " + ObjC.unwrap(text.dataUsingEncoding($.NSUTF8StringEncoding).base64EncodedStringWithOptions(0)));
     }
   }
-  if (desk && pbTick % 10 != 1) { out("K"); delay(0.4); continue; }
+  if (desk && pbTick % 10 != 1) { out("K 0"); delay(0.4); continue; }
+  t = uptime();
+  // Quick while something happens, slower while nobody touches anything.
+  var rest = t - changed < 2000 || $.CGEventSourceSecondsSinceLastEventType(1, 4294967295) < 2 ? 0.008 : 0.025;
+  var seen = numbers();
+  if (seen !== ids) { ids = seen; changed = t; }
+  else if (!desk && t - changed > 500 && t - full < 50) { out("T " + t); tellPointer(t); delay(rest); continue; }
+  full = t;
   var info = $.CGWindowListCopyWindowInfo(1 | 16, 0), l = [];
   if (info && !info.isNil()) { l = ObjC.deepUnwrap(info) || []; info.release; }
   var r = [], setup = false;
@@ -216,8 +276,10 @@ while (true) {
   r = r.map(function (w) { return w.concat(up[w[0]] || 0).join("|"); });
   if (setup !== lastSetup) { out("A " + (setup ? "1" : "0")); lastSetup = setup; }
   var s = r.join(";");
-  if (s != last || ++n % 80 == 0) { out("W " + s); last = s; } else out("K");
-  delay(0.05);
+  if (s != last) changed = t;
+  if (s != last || ++n % 80 == 0) { out("W " + t + " " + s); last = s; } else out("K " + t);
+  tellPointer(t);
+  delay(desk ? 0.05 : rest);
 }
 )JXA";
 
@@ -1009,6 +1071,7 @@ size_t WindowStreamer::window_count() const {
 }
 
 void WindowStreamer::watch_loop() {
+    const HANDLE quick_look = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     uint32_t recovered_updater = 0;
     while (running_.load()) {
         // Never connect over SSH, run wsm-trim/prewarm_apps, or mark the guest "watching" while
@@ -1070,7 +1133,10 @@ void WindowStreamer::watch_loop() {
         DWORD wr = 0;
         // Told, not looked up in macOS: wsm-trim.sh removes the full desktop's mark only after this
         // started, and the list then came every 4 s in app windows, with ghosts of what had opened.
-        const std::string script = std::string("var DESKTOP = ") + (full_desktop_.load() ? "true" : "false") + ";" + kWindowScript;
+        const std::string script = std::string("var DESKTOP = ") + (full_desktop_.load() ? "true" : "false") +
+            ", SCALE = " + std::to_string(std::clamp(compositor_.ui_scale(), 0.5f, 4.0f)) + ";" + kWindowScript;
+        { std::lock_guard<std::mutex> lk(clock_mu_); clock_.reset(); }
+        compositor_.set_pointer(IDC_ARROW);
         WriteFile(p.in_w, script.data(), static_cast<DWORD>(script.size()), &wr, nullptr);
         CloseHandle(p.in_w); p.in_w = nullptr;
 
@@ -1082,7 +1148,14 @@ void WindowStreamer::watch_loop() {
             DWORD available = 0;
             if (!PeekNamedPipe(p.out_r, nullptr, 0, nullptr, &available, nullptr)) break;
             if (!available) {
-                if (WaitForSingleObject(p.process, 10) == WAIT_OBJECT_0) break;
+                // Every picture waits for these lines: Windows' ordinary timer would add up to 16 ms.
+                DWORD woke = WAIT_FAILED;
+                LARGE_INTEGER due{};
+                due.QuadPart = -30'000;
+                const HANDLE either[]{p.process, quick_look};
+                if (quick_look && SetWaitableTimer(quick_look, &due, 0, nullptr, nullptr, FALSE)) woke = WaitForMultipleObjects(2, either, FALSE, 50);
+                else woke = WaitForSingleObject(p.process, 10);
+                if (woke == WAIT_OBJECT_0) break;
                 if (window_watcher_timed_out(now_ms() - last_output, received_output)) {
                     std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << "Window reporter stopped responding; reconnecting without restarting macOS\n";
                     break;
@@ -1100,7 +1173,17 @@ void WindowStreamer::watch_loop() {
                 // Screen dimensions arrive before AppKit finishes its cold
                 // start. Tight heartbeat deadlines apply only to the reporter
                 // loop, not the initial framework loading on a hard disk.
-                if (line == "K" || line.rfind("W ", 0) == 0) received_output = true;
+                const bool windows = line.rfind("W ", 0) == 0, same = line.rfind("K ", 0) == 0;
+                if (windows || same) received_output = true;
+                // After what the line says has been taken in.
+                const auto heard = [&] {
+                    if (const double at = std::strtod(line.c_str() + 2, nullptr); at > 0) {
+                        std::lock_guard<std::mutex> lk(clock_mu_);
+                        clock_.report(at, now_ms());
+                    }
+                    cap_kick_.store(true);
+                    cap_cv_.notify_one();
+                };
                 if (line.rfind("S ", 0) == 0) {
                     int w = 0, h = 0;
                     if (std::sscanf(line.c_str() + 2, "%d %d", &w, &h) == 2 && w > 0 && h > 0) {
@@ -1164,12 +1247,21 @@ void WindowStreamer::watch_loop() {
                 } else if (line == "A 0") {
                     setup_detection_known_.store(true);
                     if (setup_active_.exchange(false) && !last_list.empty()) apply_window_list(last_list);
-                } else if (line.rfind("W", 0) == 0) {
-                    last_list = line.size() > 2 ? line.substr(2) : std::string();
+                } else if (line.rfind("T ", 0) == 0) {
+                    heard();
+                } else if (line.rfind("Q ", 0) == 0) {
+                    take_pointer(line);
+                } else if (windows) {
+                    const size_t from = line.find(' ', 2);
+                    last_list = from == std::string::npos ? std::string() : line.substr(from + 1);
                     if (!setup_active_ || setup_unhandled_) apply_window_list(last_list);
-                } else if (line == "K") {
+                    reports_.fetch_add(1);          // after its changes
+                    heard();
+                } else if (same) {
                     // Unchanged: apply it again so windows missing from it finish closing.
                     if (!setup_active_ || setup_unhandled_) apply_window_list(last_list);
+                    reports_.fetch_add(1);
+                    heard();
                 }
             }
         }
@@ -1326,7 +1418,7 @@ void WindowStreamer::apply_window_list(const std::string& reported) {
         for (auto& [wid, g] : seen)
             sig += std::to_string(wid) + ":" + std::to_string(g.z) + ":" + std::to_string(g.x) + "," + std::to_string(g.y) + "," +
                    std::to_string(g.w) + "," + std::to_string(g.h) + ";";
-        if (sig != stack_sig_ && list != kDisconnected) { stack_sig_ = sig; stack_changed_ms_.store(now_ms()); }
+        if (sig != stack_sig_ && list != kDisconnected) { stack_sig_ = sig; stack_changed_ms_.store(now_ms()); list_changes_.fetch_add(1); }
         std::map<int, uint32_t> by_z;
         for (auto& [wid, g] : seen) if (app_layer(g.layer)) by_z[g.z] = wid;
         std::string order;
@@ -1612,7 +1704,7 @@ void WindowStreamer::vnc_loop() {
     WSADATA wsa{};
     WSAStartup(MAKEWORD(2, 2), &wsa);
     while (running_.load()) {
-        if (!watching_.load() || full_desktop_.load()) { vnc_live_.store(false); Sleep(500); continue; }
+        if (!watching_.load() || full_desktop_.load() || gpu_live()) { vnc_live_.store(false); Sleep(500); continue; }
         // The streamer also launches SSH children with handle inheritance enabled. Keep the
         // VNC connection private to wsmd so a child cannot retain it after this loop closes it.
         SOCKET s = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0,
@@ -1669,7 +1761,7 @@ void WindowStreamer::vnc_loop() {
         setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&rto), sizeof(rto));
         while (ok && running_.load()) {
             uint8_t type = 0;
-            if (!watching_.load()) break;
+            if (!watching_.load() || gpu_live()) break;
             if (!sock_read(s, &type, 1)) {
                 if (WSAGetLastError() == WSAETIMEDOUT && watching_.load()) continue;  // nothing changed
                 break;
@@ -1744,14 +1836,38 @@ std::vector<WindowStreamer::Rc> WindowStreamer::covering(const GuestWin& g, cons
         // Except menus opened from WSM's menu bar: on Windows they hang from the bar, so
         // their pixels inside the app's window would show as a second copy of the menu.
         if (w2.pid == g.pid && !w2.menubar_child) continue;
-        // Plus its shadow, which macOS draws outside the window's bounds (deeper below).
-        const int sh_side = app_layer(w2.layer) ? 28 : 12, sh_below = app_layer(w2.layer) ? 44 : 16;
-        int ox0 = static_cast<int>((w2.x - sh_side) * sx) - px, oy0 = static_cast<int>((w2.y - sh_side) * sy) - py;
+        // One without a window of its own on Windows: just opened and not placed yet, or shown by
+        // the window it belongs to. Only there it isn't foreign (an Open panel is another program's).
+        if (!w2.hosted) {
+            uint32_t of = w2.owner_wid;
+            for (int up = 0; up < 4 && of && of != g.wid; ++up) {
+                const auto o = std::find_if(list.begin(), list.end(), [&](const GuestWin& w) { return w.wid == of; });
+                of = o == list.end() ? 0 : o->owner_wid;
+            }
+            if (of == g.wid) continue;
+        }
+        // Plus its shadow, which macOS draws outside the window's bounds. Measured on macOS 26 for
+        // the window in front, on white: up to 54 points at the sides and 71 below.
+        const int sh_side = app_layer(w2.layer) ? 60 : 32, sh_above = app_layer(w2.layer) ? 44 : 24, sh_below = app_layer(w2.layer) ? 80 : 44;
+        int ox0 = static_cast<int>((w2.x - sh_side) * sx) - px, oy0 = static_cast<int>((w2.y - sh_above) * sy) - py;
         int ox1 = static_cast<int>((w2.x + w2.w + sh_side) * sx) - px, oy1 = static_cast<int>((w2.y + w2.h + sh_below) * sy) - py;
         ox0 = std::max(ox0, 0); oy0 = std::max(oy0, 0); ox1 = std::min(ox1, pw); oy1 = std::min(oy1, ph);
         if (ox0 < ox1 && oy0 < oy1) cover.push_back({ox0, oy0, ox1, oy1});
     }
     return cover;
+}
+
+void WindowStreamer::set_screen_window(void* hwnd) {
+    if (!hwnd || full_desktop_.load()) { compositor_.detach_screen(); return; }
+    std::string err;
+    if (!compositor_.attach_screen(hwnd, [this] {
+            screen_changed_.store(true);
+            cap_kick_.store(true);
+            cap_cv_.notify_one();
+        }, err)) {
+        static std::atomic<bool> said{false};
+        if (!said.exchange(true)) std::cerr << "[wsmd] The GPU path isn't available, using VNC: " << err << "\n";
+    }
 }
 
 WindowStreamer::PixelArea WindowStreamer::area_of(const GuestWin& g, double sx, double sy, int fw, int fh) {
@@ -1790,24 +1906,132 @@ bool WindowStreamer::holds_picture(const GuestWin& g, const std::vector<GuestWin
     return !user_resizing && shown && now - g.changed_ms < 250;
 }
 
+// Capture thread, with the list of each round.
+void WindowStreamer::remember_list(const std::vector<GuestWin>& every) {
+    const int64_t now = now_ms();
+    const uint64_t change = list_changes_.load();
+    if (past_lists_.empty() || past_lists_.back().change != change) {
+        if (!past_lists_.empty()) past_lists_.back().until_ms = now;
+        past_lists_.push_back({change, INT64_MAX, {}});
+    }
+    past_lists_.back().list = every;
+    while (past_lists_.size() > 1 && now - past_lists_.front().until_ms > 400) past_lists_.pop_front();
+}
+
+std::vector<WindowStreamer::Rc> WindowStreamer::covering_lately(const GuestWin& g, const std::vector<GuestWin>& every, double sx, double sy,
+                                                                int px, int py, int pw, int ph) const {
+    auto cover = covering(g, every, sx, sy, px, py, pw, ph);
+    for (size_t i = 0; i + 1 < past_lists_.size(); ++i) {
+        const auto& before = past_lists_[i].list;
+        const auto it = std::find_if(before.begin(), before.end(), [&](const GuestWin& w) { return w.wid == g.wid; });
+        if (it == before.end()) continue;
+        for (const auto& c : covering(*it, before, sx, sy, px, py, pw, ph)) cover.push_back(c);
+    }
+    return cover;
+}
+
+int64_t WindowStreamer::shown_until(int64_t now) {
+    std::lock_guard<std::mutex> lk(clock_mu_);
+    return clock_.shown_until(now);
+}
+
+int64_t WindowStreamer::shown_delay() {
+    std::lock_guard<std::mutex> lk(clock_mu_);
+    return clock_.delay();
+}
+
+// "Q <name>" or "Q image <hot x> <hot y> <PNG>": the pointer macOS would show.
+void WindowStreamer::take_pointer(const std::string& line) {
+    const std::string what = line.substr(2);
+    if (what.rfind("image ", 0) == 0) {
+        int x = 0, y = 0, at = 0, w = 0, h = 0;
+        if (std::sscanf(what.c_str(), "image %d %d %n", &x, &y, &at) != 2 || at <= 0) return;
+        const auto px = wsm::services::bgra_of_png(b64_decode(what.substr(static_cast<size_t>(at))), w, h, 256);
+        if (!px.empty()) compositor_.set_pointer(w, h, x, y, px);
+        return;
+    }
+    static const std::map<std::string, const wchar_t*> names{{"no", IDC_NO}, {"hand", IDC_HAND}, {"cross", IDC_CROSS}, {"we", IDC_SIZEWE}, {"ns", IDC_SIZENS}};
+    const auto it = names.find(what);
+    compositor_.set_pointer(it == names.end() ? IDC_ARROW : it->second);
+}
+
+// Caller passes a fresh list. Runs on the capture thread.
+void WindowStreamer::present_from_gpu(const std::vector<GuestWin>& list, const std::vector<GuestWin>& every, const std::set<uint32_t>& fullscreen, uint64_t resizing,
+                                      std::set<uint32_t>& shown, std::set<uint32_t>& redo) {
+    int fw = 0, fh = 0, sw = 0, sh = 0;
+    if (!compositor_.screen_size(fw, fh)) return;
+    { std::lock_guard<std::mutex> lk(mu_); sw = screen_w_; sh = screen_h_; }
+    const double sx = static_cast<double>(fw) / sw, sy = static_cast<double>(fh) / sh;
+    compositor_.set_frame_density(static_cast<float>(sx));
+    const bool changed = screen_changed_.exchange(false);
+    const bool settled = now_ms() - stack_changed_ms_.load() > 250;
+    // A window opening in macOS is on its screen before its list says so, and for that moment it
+    // was drawn into the windows it covers. So a picture waits until a look at macOS' windows that
+    // was taken after it has arrived (report_clock.hpp), about 30 ms, with the windows of the lists
+    // in between cut out as well.
+    const int64_t until = shown_until(now_ms());
+    const uint64_t reports = reports_.load();
+    bool any = false;
+    for (const GuestWin& g : list) {
+        const bool user_resizing = resizing == (kIdBase | g.wid);
+        if (!changed && !redo.count(g.wid) && shown.count(g.wid) && g.changed_ms < last_gpu_round_ms_ && !user_resizing) continue;
+        const auto [px, py, pw, ph] = area_of(g, sx, sy, fw, fh);
+        if (pw <= 0 || ph <= 0) continue;
+        if (holds_picture(g, list, shown.count(g.wid) != 0, user_resizing)) { redo.insert(g.wid); continue; }
+        const auto cover = user_resizing ? covering(g, every, sx, sy, px, py, pw, ph) : covering_lately(g, every, sx, sy, px, py, pw, ph);
+        std::vector<compositor::RootlessCompositor::PixelRect> under;
+        for (const auto& c : cover) under.push_back({c.x0, c.y0, c.x1, c.y1});
+        const float radius = fullscreen.count(g.wid) ? 0.0f : static_cast<float>((app_layer(g.layer) ? 24.0 : 8.0) * std::min(sx, sy));
+        bool waiting = false;
+        if (!compositor_.present_screen(kIdBase | g.wid, {px, py, px + pw, py + ph}, under, radius, [&](bool fresh, bool other) {
+                using Keep = compositor::RootlessCompositor::Keep;
+                auto& proof = proofs_[g.wid];
+                if (fresh) proof.reset();
+                if (other) proof.new_picture();
+                switch (proof.next(reports, list_changes_.load(), now_ms() - stack_changed_ms_.load())) {
+                    case PictureProof::Step::Take: return Keep::Take;
+                    case PictureProof::Step::Promote: return Keep::Promote;
+                    default: return Keep::Nothing;
+                }
+            }, user_resizing ? INT64_MAX : until, waiting)) { redo.insert(g.wid); continue; }
+        if (settled && !waiting && proofs_[g.wid].done()) redo.erase(g.wid); else redo.insert(g.wid);
+        shown.insert(g.wid);
+        frames_.fetch_add(1);
+        any = true;
+        std::lock_guard<std::mutex> lk(mu_);
+        if (auto it = wins_.find(g.wid); it != wins_.end()) it->second.covered_rects = static_cast<int>(cover.size());
+    }
+    last_gpu_round_ms_ = now_ms();
+    if (any && changed && diag_wait_.exchange(false)) diag_lat_ms_.store(now_ms() - last_input_ms_.load());
+}
+
 void WindowStreamer::capture_loop() {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    const HANDLE pace = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     std::vector<uint8_t> shot, crop;                 // shot: screendump pixels (RGB)
     uint64_t shot_seq = 0;                           // the dump_loop frame in `shot`
     std::map<uint32_t, std::vector<uint8_t>> prev;   // last presented pixels per window
     std::map<uint32_t, std::tuple<int, int, int, int>> prev_geom;
     // Per window: pixels known to be its own (taken only while the stack was settled). Covered
     // parts are filled from here, so another app's pixels can never get stuck in a window.
-    std::map<uint32_t, std::vector<uint8_t>> clean;
+    std::map<uint32_t, std::vector<uint8_t>> clean, candidate;
     std::set<uint32_t> redo;                          // shown while unsettled: render again once settled
+    std::set<uint32_t> gpu_shown, gpu_redo;
+    // Without the GPU: pictures that wait until later window lists confirm what is in them, as in
+    // present_from_gpu.
+    struct Out { uint32_t wid; int pw, ph, y0, y1; bool full; std::vector<uint8_t> px; double radius = 24; bool at_once = false; };
+    struct Waiting { int64_t ms; Out out; };
+    std::map<uint32_t, std::deque<Waiting>> waiting;
+    int64_t last_read = 0;
+    bool unread = true;                              // the screen changed since it was last read
     int64_t last_full = 0;
     while (running_.load()) {
-        std::vector<GuestWin> list;
+        std::vector<GuestWin> list, every;           // with a window on Windows; all of macOS'
         uint64_t resizing = 0;
         std::set<uint32_t> full;   // in Windows fullscreen: square corners
         {
             std::lock_guard<std::mutex> lk(mu_);
-            for (auto& [wid, g] : wins_) if (g.hosted) list.push_back(g);
+            for (auto& [wid, g] : wins_) { every.push_back(g); if (g.hosted) list.push_back(g); }
             resizing = resize_window_;
             for (auto& [wid, saved] : host_fullscreen_) full.insert(wid);
         }
@@ -1815,6 +2039,10 @@ void WindowStreamer::capture_loop() {
         for (auto it = prev.begin(); it != prev.end();) it = alive(it->first) ? std::next(it) : prev.erase(it);
         for (auto it = prev_geom.begin(); it != prev_geom.end();) it = alive(it->first) ? std::next(it) : prev_geom.erase(it);
         for (auto it = clean.begin(); it != clean.end();) it = alive(it->first) ? std::next(it) : clean.erase(it);
+        for (auto it = candidate.begin(); it != candidate.end();) it = alive(it->first) ? std::next(it) : candidate.erase(it);
+        for (auto it = proofs_.begin(); it != proofs_.end();) it = alive(it->first) ? std::next(it) : proofs_.erase(it);
+        for (auto it = waiting.begin(); it != waiting.end();) it = alive(it->first) ? std::next(it) : waiting.erase(it);
+        remember_list(every);
         const bool settled = now_ms() - stack_changed_ms_.load() > 250;
         {
             std::lock_guard<std::mutex> lk(frame_mu_);
@@ -1841,7 +2069,38 @@ void WindowStreamer::capture_loop() {
             char v[4]{};
             return GetEnvironmentVariableA("WSM_STREAM_SCREENDUMPS", v, sizeof(v)) > 0 && v[0] == '1';
         }();
-        const bool vnc = vnc_live_.load() && !(typing && dumps_after_input);
+        // From the GPU: pictures go straight to the windows. Main memory gets a copy a few times a
+        // second, for what looks at pixels (title bar buttons, the menu bar, where to grab a window).
+        int gpu_w = 0, gpu_h = 0;
+        const bool gpu = compositor_.screen_size(gpu_w, gpu_h);
+        if (gpu) {
+            for (auto* seen : {&gpu_shown, &gpu_redo})
+                for (auto it = seen->begin(); it != seen->end();) it = alive(*it) ? std::next(it) : seen->erase(it);
+            unread = unread || screen_changed_.load();
+            present_from_gpu(list, every, full, resizing, gpu_shown, gpu_redo);
+            bool read = false;
+            if (unread && now_ms() - last_read >= 200) {
+                std::lock_guard<std::mutex> lk(fb_mu_);
+                if (compositor_.read_screen(fb_, fb_w_, fb_h_)) { read = true; unread = false; last_read = now_ms(); }
+            }
+            if (!read) {
+                // The next picture is shown as long after its arrival as the one before.
+                const int64_t now = now_ms(), next = compositor_.next_picture_ms(shown_until(now));
+                const int64_t wait = next == INT64_MAX ? 0 : next + shown_delay() - now;
+                if (wait > 0 && wait <= 20 && pace) {
+                    LARGE_INTEGER due{};
+                    due.QuadPart = -10'000 * wait;
+                    if (SetWaitableTimer(pace, &due, 0, nullptr, nullptr, FALSE)) { WaitForSingleObject(pace, 25); continue; }
+                }
+                std::unique_lock<std::mutex> lk(cap_mu_);
+                cap_cv_.wait_for(lk, std::chrono::milliseconds(unread || !gpu_redo.empty() ? 15 : 100), [&] { return cap_kick_.exchange(false); });
+                continue;
+            }
+            last_full = 0;                           // look at all of it
+        } else if (!gpu_shown.empty()) {
+            gpu_shown.clear(); prev.clear(); prev_geom.clear();   // back to VNC: draw everything again
+        }
+        const bool vnc = gpu || (vnc_live_.load() && !(typing && dumps_after_input));
         int bpp = 4;                                  // VNC: B,G,R,X   screendump: R,G,B
 
         // The frame to crop from: QEMU's VNC framebuffer (only what changed), or a screendump.
@@ -1915,7 +2174,7 @@ void WindowStreamer::capture_loop() {
             }
         }
 
-        struct Out { uint32_t wid; int pw, ph, y0, y1; bool full; std::vector<uint8_t> px; double radius = 24; };
+        const int64_t taken = now_ms();
         std::vector<Out> outs;
         for (const GuestWin& g : list) {
             const auto [px, py, pw, ph] = area_of(g, sx, sy, fw, fh);
@@ -1926,16 +2185,20 @@ void WindowStreamer::capture_loop() {
             bool geom_changed = prev_geom[g.wid] != geom;
             // Nothing changed inside this window: no work at all.
             const bool must_redo = settled && redo.count(g.wid);
-            if (!must_redo && !geom_changed && prev.count(g.wid) && !(dx0 < px + pw && px < dx1 && dy0 < py + ph && py < dy1)) continue;
-            if (settled) redo.erase(g.wid); else redo.insert(g.wid);
+            const bool dirty = geom_changed || !prev.count(g.wid) || (dx0 < px + pw && px < dx1 && dy0 < py + ph && py < dy1);
+            if (!must_redo && !dirty) continue;
+            if (dirty && !gpu) proofs_[g.wid].new_picture();       // present_from_gpu does it for the GPU
+            if (settled && (gpu || proofs_[g.wid].done())) redo.erase(g.wid); else redo.insert(g.wid);
             // Parts covered by other windows inside the runtime (crop-relative pixel rects).
             // Those pixels belong to the other app; they're masked below.
-            const auto cover = covering(g, list, sx, sy, px, py, pw, ph);
+            const bool at_once = gpu || user_resizing;
+            const auto cover = at_once ? covering(g, every, sx, sy, px, py, pw, ph) : covering_lately(g, every, sx, sy, px, py, pw, ph);
             {
                 std::lock_guard<std::mutex> lk(mu_);
                 if (auto wi = wins_.find(g.wid); wi != wins_.end()) wi->second.covered_rects = static_cast<int>(cover.size());
             }
             Out o{g.wid, pw, ph, 0, ph - 1, true, {}};
+            o.at_once = at_once;
             o.radius = full.count(g.wid) ? 0.0 : (app_layer(g.layer) ? 24.0 : 8.0) * std::min(sx, sy);
             o.px.resize(static_cast<size_t>(pw) * ph * 4);
             const size_t stride = static_cast<size_t>(pw) * 4;
@@ -1973,12 +2236,51 @@ void WindowStreamer::capture_loop() {
                         else for (size_t i = 0; i < n; i += 4) std::memcpy(d + i, fill, 4);
                     }
             }
-            if (settled) clean[g.wid] = o.px;     // the stack is settled: these pixels are its own
-            else if (auto ci = clean.find(g.wid); ci != clean.end() && ci->second.size() != o.px.size()) clean.erase(ci);
+            if (auto ci = clean.find(g.wid); ci != clean.end() && ci->second.size() != o.px.size()) clean.erase(ci);
+            if (!gpu) {
+                auto& proof = proofs_[g.wid];
+                if (auto ca = candidate.find(g.wid); ca == candidate.end() || ca->second.size() != o.px.size()) proof.reset();
+                const uint64_t reports = reports_.load();
+                const auto step = proof.next(reports, list_changes_.load(), now_ms() - stack_changed_ms_.load());
+                if (step == PictureProof::Step::Promote) clean[g.wid].swap(candidate[g.wid]);
+                if (step == PictureProof::Step::Promote || step == PictureProof::Step::Take) candidate[g.wid] = o.px;
+            }
             prev_geom[g.wid] = geom;
             outs.push_back(std::move(o));
         }
         if (fb_lock.owns_lock()) fb_lock.unlock();  // the VNC thread may write again
+
+        if (!gpu) {
+            const int64_t until = shown_until(now_ms());
+            std::vector<Out> ready;
+            for (Out& o : outs) {
+                auto& queue = waiting[o.wid];
+                if (o.at_once || (!queue.empty() && queue.back().out.px.size() != o.px.size())) queue.clear();
+                if (o.at_once) ready.push_back(std::move(o));
+                else queue.push_back({taken, std::move(o)});
+            }
+            for (const GuestWin& g : list) {
+                auto& queue = waiting[g.wid];
+                Out o{};
+                while (!queue.empty() && queue.front().ms <= until) {
+                    o = std::move(queue.front().out);
+                    queue.pop_front();
+                }
+                if (o.px.empty()) continue;
+                // What opened over it since: the picture shown until now stays there.
+                const auto& shown = prev[g.wid];
+                const auto [px, py, pw, ph] = area_of(g, sx, sy, fw, fh);
+                if (pw != o.pw || ph != o.ph) { redo.insert(g.wid); continue; }
+                if (shown.size() == o.px.size())
+                    for (const auto& rc : covering_lately(g, every, sx, sy, px, py, pw, ph))
+                        for (int row = rc.y0; row < rc.y1; ++row) {
+                            const size_t at = (static_cast<size_t>(row) * pw + rc.x0) * 4;
+                            std::memcpy(&o.px[at], &shown[at], static_cast<size_t>(rc.x1 - rc.x0) * 4);
+                        }
+                ready.push_back(std::move(o));
+            }
+            outs.swap(ready);
+        }
 
         for (Out& o : outs) {
             const size_t stride = static_cast<size_t>(o.pw) * 4;
@@ -1992,12 +2294,12 @@ void WindowStreamer::capture_loop() {
                 if (o.y0 == o.ph) continue;  // unchanged
                 while (o.y1 > o.y0 && std::memcmp(&last[o.y1 * stride], &o.px[o.y1 * stride], stride) == 0) --o.y1;
             }
-            bool ok = o.full ? compositor_.present_bgra_frame(kIdBase | o.wid, o.pw, o.ph, o.pw * 4, o.px.data())
+            bool ok = gpu ? true : o.full ? compositor_.present_bgra_frame(kIdBase | o.wid, o.pw, o.ph, o.pw * 4, o.px.data())
                              : compositor_.present_bgra_frame(kIdBase | o.wid, o.pw, o.ph, o.pw * 4, o.px.data(),
                                                               0, o.y0, o.pw, o.y1 - o.y0 + 1);
             if (!ok) continue;
-            frames_.fetch_add(1);
-            if (diag_wait_.exchange(false)) diag_lat_ms_.store(now_ms() - last_input_ms_.load());
+            if (!gpu) frames_.fetch_add(1);
+            if (!gpu && diag_wait_.exchange(false)) diag_lat_ms_.store(now_ms() - last_input_ms_.load());
             // Find the yellow/green title-bar buttons (BGRA) in the top-left corner.
             if (o.full || o.y0 < 56) {
                 long yx = 0, yy = 0, yn = 0, gx = 0, gy = 0, gn = 0;
@@ -2026,7 +2328,8 @@ void WindowStreamer::capture_loop() {
         if (vnc) {
             // Event driven: wake when QEMU sends changed pixels or the window list changes.
             std::unique_lock<std::mutex> lk(cap_mu_);
-            cap_cv_.wait_for(lk, std::chrono::milliseconds(100), [&] { return cap_kick_.exchange(false); });
+            const bool any = std::any_of(waiting.begin(), waiting.end(), [](const auto& w) { return !w.second.empty(); });
+            cap_cv_.wait_for(lk, std::chrono::milliseconds(any ? 15 : 100), [&] { return cap_kick_.exchange(false); });
         } else {
             // Screendumps: as fast as they come while the user types or clicks; ~6 fps otherwise
             // (only when VNC isn't available).

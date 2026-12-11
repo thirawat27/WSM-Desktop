@@ -214,6 +214,20 @@ bool RuntimeHost::set_resources(int cpus, uint64_t memory_mib, std::string& err)
     return true;
 }
 
+bool RuntimeHost::gpu_windows() const {
+    char off[4]{};
+    if (GetEnvironmentVariableA("WSM_GPU_WINDOWS", off, sizeof off) == 1 && off[0] == '0') return false;
+    OSVERSIONINFOW v{};
+    v.dwOSVersionInfoSize = sizeof v;
+    using GetVersion = LONG(WINAPI*)(OSVERSIONINFOW*);       // GetVersionEx answers for old programs
+    const auto get = reinterpret_cast<GetVersion>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion")));
+    DEVMODEW screen{};
+    screen.dmSize = sizeof screen;
+    if (!get || get(&v) != 0 || !EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &screen)) return false;
+    return gpu_app_windows(graphics() == "reims-vgpu", v.dwBuildNumber, display_resolution(),
+                           static_cast<int>(screen.dmPelsWidth), static_cast<int>(screen.dmPelsHeight));
+}
+
 std::string RuntimeHost::display_resolution() const {
     std::ifstream toml(vm_dir_ + "\\vm.toml");
     bool in_display = false;
@@ -269,7 +283,8 @@ void RuntimeHost::apply_profile() {
     // and progress bar at every boot), unless the user chose the full desktop, which is that window.
     if (std::filesystem::exists(root_ + "\\runtime\\config\\runtime-ready.json")) {
         const DesktopMode mode = desktop_mode();
-        const std::string window = mode == DesktopMode::Off ? "0" : "1";
+        // App windows: drawn into a window that wsmd makes invisible, to be cut up on the GPU.
+        const std::string window = mode == DesktopMode::Off && !gpu_windows() ? "0" : "1";
         const std::string borderless = mode == DesktopMode::Fullscreen ? "true" : "false";
         if (all.find("REIMS_VGPU_WINDOW = \"" + window + "\"") == std::string::npos)
             reims("set " + vm_ + " --env REIMS_VGPU_WINDOW=" + window);
@@ -277,7 +292,7 @@ void RuntimeHost::apply_profile() {
             reims("set " + vm_ + " --borderless " + borderless);
         // The desktop never takes the mouse and keyboard for itself: a click used to lock both in
         // until Ctrl+Alt+Win, and users couldn't get back to Windows.
-        if (mode != DesktopMode::Off && all.find("capture = false") == std::string::npos)
+        if (window == "1" && all.find("capture = false") == std::string::npos)
             reims("set " + vm_ + " --capture false");
     }
     // WSM's QEMU options, checked against vm.toml itself (setup replaces the extra args, so a

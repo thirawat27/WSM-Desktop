@@ -31,6 +31,7 @@ Switching back to app windows applies WSM's own macOS settings again, so changes
 
 | Area | Change |
 |---|---|
+| Picture of app windows | Cut out by the graphics card, with nothing of other apps in it ([Performance](PERFORMANCE.md)) |
 | App windows | macOS itself tells which window a sheet, menu or bubble belongs to. Bubbles no longer get a taskbar button, and each window keeps its own place |
 | Cameras | Windows cameras work in Mac apps without a driver ([Devices](DEVICES.md)) |
 | Microphone | Mac apps can record from the microphone of Windows ([Devices](DEVICES.md#microphone-and-speakers)) |
