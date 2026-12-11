@@ -26,6 +26,9 @@ private:
 };
 
 // Low-Latency WASAPI Audio Output Bridge (CoreAudio PCM -> Windows WASAPI)
+// The name of the sound output Windows uses now; asks Windows each time and opens nothing.
+std::string default_output_name();
+
 class WasapiAudioBridge {
 public:
     WasapiAudioBridge();

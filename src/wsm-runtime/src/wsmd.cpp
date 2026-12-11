@@ -19,6 +19,9 @@
 #include "wsm/diagnostic_output.hpp"
 #include "wsm/reims_registry.hpp"
 #include "wsm/usb_bridge.hpp"
+#include "wsm/api_access.hpp"
+#include <netlistmgr.h>
+#include "wsm/guest_network.hpp"
 #include "wsm/runtime_storage.hpp"
 #include "wsm/runtime_idle.hpp"
 #include "wsm/updater.hpp"
@@ -130,14 +133,21 @@ std::string read_full_http_request(SOCKET client) {
     return req;
 }
 
+// The window a file dialog belongs to. wsmd has no window in front itself, so Windows would open
+// the dialog behind everything: the button then seemed to do nothing.
+HWND dialog_owner() {
+    HWND owner = FindWindowW(L"WsmNativeManagerWindow", nullptr);
+    if (owner) { SetForegroundWindow(owner); return owner; }
+    return GetForegroundWindow();        // the page is open in a browser
+}
+
 std::string pick_macos_file_dialog() {
     std::string out;
     // Run GetOpenFileNameW on a dedicated STA thread so it never deadlocks wsmd's MTA thread
     std::thread sta_dlg([&]() {
         HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         wchar_t file_buf[MAX_PATH * 4] = {};
-        HWND owner = FindWindowW(L"WsmNativeManagerWindow", nullptr);
-        if (owner) SetForegroundWindow(owner);
+        HWND owner = dialog_owner();
         OPENFILENAMEW ofn{};
         ofn.lStructSize = sizeof(ofn);
         ofn.hwndOwner = owner;
@@ -173,7 +183,7 @@ std::string pick_storage_folder() {
         if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&picker)))) {
             picker->SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
             picker->SetTitle(L"Choose a drive or folder for the macOS runtime");
-            if (SUCCEEDED(picker->Show(FindWindowW(L"WsmNativeManagerWindow", nullptr)))) {
+            if (SUCCEEDED(picker->Show(dialog_owner()))) {
                 IShellItem* item = nullptr;
                 if (SUCCEEDED(picker->GetResult(&item))) {
                     PWSTR path = nullptr;
@@ -206,7 +216,7 @@ std::string pick_installer_file() {
             picker->SetFileTypes(2, types);
             picker->SetOptions(FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR);
             picker->SetTitle(L"Choose a macOS offline installer");
-            if (SUCCEEDED(picker->Show(FindWindowW(L"WsmNativeManagerWindow", nullptr)))) {
+            if (SUCCEEDED(picker->Show(dialog_owner()))) {
                 IShellItem* item = nullptr;
                 if (SUCCEEDED(picker->GetResult(&item))) {
                     PWSTR path = nullptr;
@@ -255,28 +265,27 @@ bool service_already_listening() {
     return up;
 }
 
+bool windows_has_internet() {
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    VARIANT_BOOL yes = VARIANT_FALSE;
+    INetworkListManager* list = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_NetworkListManager, nullptr, CLSCTX_ALL, IID_INetworkListManager, reinterpret_cast<void**>(&list)))) {
+        list->get_IsConnectedToInternet(&yes);
+        list->Release();
+    }
+    if (SUCCEEDED(com)) CoUninitialize();
+    return yes != VARIANT_FALSE;
+}
+
 std::string http_response(int code, const std::string& status, const std::string& body,
                           const std::string& content_type = "application/json") {
     std::ostringstream oss;
     oss << "HTTP/1.1 " << code << " " << status << "\r\n"
         << "Content-Type: " << content_type << "\r\n"
-        << "Access-Control-Allow-Origin: *\r\n"
-        << "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n"
-        << "Access-Control-Allow-Headers: Content-Type\r\n"
         << "Content-Length: " << body.size() << "\r\n"
         << "Connection: close\r\n\r\n"
         << body;
     return oss.str();
-}
-
-std::string url_decode(const std::string& s) {
-    std::string out;
-    for (size_t i = 0; i < s.size(); ++i) {
-        if (s[i] == '%' && i + 2 < s.size()) { out.push_back(static_cast<char>(std::stoi(s.substr(i + 1, 2), nullptr, 16))); i += 2; }
-        else if (s[i] == '+') out.push_back(' ');
-        else out.push_back(s[i]);
-    }
-    return out;
 }
 
 // The app's icon as PNG: the PNG payload stored inside the .ico written at import time.
@@ -909,12 +918,9 @@ int main() {
             std::filesystem::exists(wsm_root + "\\runtime\\config\\runtime-ready.json"))
             runtime.ensure_running(e);
         macos27_builder.resume_if_interrupted();
-        // iPhones and iPads connect to macOS by themselves while it runs (usb_bridge.hpp).
+        // Devices connect to macOS by themselves while it runs (usb_bridge.hpp).
         std::thread([&usb_bridge] {
-            while (g_running.load()) {
-                usb_bridge.tick();
-                Sleep(3000);
-            }
+            usb_bridge.watch([] { return g_running.load(); });
         }).detach();
         int64_t idle_since = 0;
         int64_t idle_paused_at = 0;   // when the idle rule below paused the runtime
@@ -1153,9 +1159,8 @@ int main() {
         while (GetMessageW(&m, nullptr, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); }
     }).detach();
 
-    if (audio.initialize(48000, 2)) {
-        std::cout << "[wsmd] WASAPI audio bridge ready on " << audio.device_name() << "\n";
-    }
+    // macOS's sound goes out through QEMU. The bridge's own stream stayed open and silent for as long
+    // as WSM ran, which kept the sound device, and with it the PC, awake; it is not started here.
 
     {
         std::string sf_err;
@@ -1242,86 +1247,27 @@ int main() {
     tray.start([&](wsm::runtime::TrayAction action) { tray_request.store(static_cast<int>(action)); });
 
     std::mutex api_mutex;
-    while (g_running.load()) {
-        const auto tray_action = tray_request.exchange(-1);
-        if (tray_action == static_cast<int>(wsm::runtime::TrayAction::Open)) {
-            wchar_t executable[32768]{}; GetModuleFileNameW(nullptr, executable, 32768);
-            const auto manager = std::filesystem::path(executable).parent_path() / "WsmManager.exe";
-            ShellExecuteW(nullptr, L"open", manager.c_str(), nullptr, manager.parent_path().c_str(), SW_SHOWNORMAL);
-        } else if (tray_action == static_cast<int>(wsm::runtime::TrayAction::Desktop)) {
-            // Already the full desktop: to the front. Otherwise macOS restarts into it, so ask.
-            const auto mode = runtime.desktop_mode();
-            if (runtime.status().pid && mode == wsm::runtime::DesktopMode::Off &&
-                MessageBoxW(nullptr, L"macOS restarts to open its full desktop. Open Mac apps will close.", L"WSM",
-                            MB_OKCANCEL | MB_ICONQUESTION | MB_SETFOREGROUND) != IDOK) continue;
-            if (!desktop_blocked()) switch_desktop(mode == wsm::runtime::DesktopMode::Off ? wsm::runtime::DesktopMode::Window : mode);
-        } else if (tray_action == static_cast<int>(wsm::runtime::TrayAction::StopRuntime)) {
-            if (!provisioner.busy()) {
-                if (streamer.watching()) streamer.quick("sudo shutdown -h now", nullptr, 5000);
-                std::string stop_error; runtime.shutdown(stop_error);
-            }
-        } else if (tray_action == static_cast<int>(wsm::runtime::TrayAction::Quit)) {
-            // Finish normal guest shutdown when possible. During setup stop only our
-            // supervised children; the image, partial downloads and disk stay on disk.
-            if (!provisioner.busy()) {
-                if (streamer.watching()) streamer.quick("sudo shutdown -h now", nullptr, 5000);
-                std::string stop_error; runtime.shutdown(stop_error);
-            }
-            wsm::runtime::stop_child_processes();
-            // A VM can predate this daemon (hot-swap). Its verified QMP endpoint is
-            // installation-local; never terminate QEMU processes by their name.
-            if (runtime.status().pid) {
-                std::string reply;
-                wsm::core::QmpUnixClient(runtime.qmp_socket()).execute("{\"execute\":\"quit\"}", reply, 3000);
-            }
-            HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-            PROCESSENTRY32W entry{}; entry.dwSize = sizeof(entry);
-            wchar_t self[32768]{}; GetModuleFileNameW(nullptr, self, 32768);
-            const auto manager = std::filesystem::path(self).parent_path() / "WsmManager.exe";
-            if (snapshot != INVALID_HANDLE_VALUE && Process32FirstW(snapshot, &entry)) do {
-                if (_wcsicmp(entry.szExeFile, L"WsmManager.exe") != 0 ||
-                    !wsm::runtime::process_runs_executable(entry.th32ProcessID, manager)) continue;
-                HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, entry.th32ProcessID);
-                if (!process) continue;
-                EnumWindows([](HWND window, LPARAM pid) -> BOOL {
-                    DWORD owner = 0; GetWindowThreadProcessId(window, &owner);
-                    if (owner == static_cast<DWORD>(pid)) PostMessageW(window, WM_CLOSE, 0, 0);
-                    return TRUE;
-                }, entry.th32ProcessID);
-                if (WaitForSingleObject(process, 3000) == WAIT_TIMEOUT &&
-                    wsm::runtime::process_runs_executable(entry.th32ProcessID, manager)) TerminateProcess(process, 0);
-                CloseHandle(process);
-            } while (Process32NextW(snapshot, &entry));
-            if (snapshot != INVALID_HANDLE_VALUE) CloseHandle(snapshot);
-            tray.stop(); closesocket(listen_sock);
-            // Setup workers may be unwinding after their child process exits. Exit as
-            // one process rather than destroy objects still captured by those workers.
-            ExitProcess(0);
-        }
-        fd_set fds;
-        FD_ZERO(&fds);
-        FD_SET(listen_sock, &fds);
-        timeval tv{0, 250000};
-        if (select(0, &fds, nullptr, nullptr, &tv) <= 0) continue;
-
-        SOCKET client = accept(listen_sock, nullptr, nullptr);
-        if (client == INVALID_SOCKET) continue;
-
+    // Each connection has a thread of its own: a browser opens some before it needs them, and one
+    // without a request held up all others for two seconds.
+    std::atomic<int> serving{0};
+    auto serve = [&](SOCKET client) {
         std::string req = read_full_http_request(client);
-        if (req.empty()) {
-            closesocket(client);
-            continue;
-        }
+        if (req.empty()) return;
         std::istringstream iss(req);
         std::string method, path, query;
         iss >> method >> path;
-        std::unique_lock<std::mutex> apps_lock(apps_mu);
         if (auto q = path.find('?'); q != std::string::npos) { query = path.substr(q + 1); path = path.substr(0, q); }
 
         std::string resp;
-        std::lock_guard<std::mutex> lock(api_mutex);
+        std::unique_lock<std::mutex> lock(api_mutex, std::defer_lock);
+        std::unique_lock<std::mutex> apps_lock(apps_mu, std::defer_lock);
+        const bool allowed = wsm::runtime::api_request_allowed(req);
+        if (allowed && !wsm::runtime::api_request_independent(method, path) && !(method == "GET" && path == "/api/apps")) lock.lock();
+        if (allowed && wsm::runtime::api_request_uses_apps(path)) apps_lock.lock();
 
-        if (method == "OPTIONS") {
+        if (!allowed) {
+            resp = http_response(403, "Forbidden", "{\"ok\":false,\"error\":\"Only WSM's own page can do this.\"}");
+        } else if (method == "OPTIONS") {
             resp = http_response(204, "No Content", "");
         } else if (method == "GET" && (path == "/" || path == "/index.html")) {
             std::string html = read_file_text(ui_dir + "\\index.html");
@@ -1351,6 +1297,22 @@ int main() {
                     resp = http_response(409, "Conflict", "{\"ok\":false,\"error\":\"" + json_escape_str(error) + "\"}");
                 }
             }
+        } else if ((method == "GET" && path == "/api/network") || (method == "POST" && path == "/api/network/repair")) {
+            if (!streamer.watching()) {
+                resp = http_response(200, "OK", "{\"ok\":false,\"error\":\"Start macOS first.\"}");
+            } else {
+                if (method == "POST") streamer.repair_network();
+                const auto n = streamer.check_network();
+                std::ostringstream o;
+                o << "{\"ok\":" << (n.answered ? "true" : "false") << ",\"address\":\"" << json_escape_str(n.address)
+                  << "\",\"gateway\":\"" << json_escape_str(n.gateway) << "\",\"internet\":" << (n.internet ? "true" : "false")
+                  << ",\"windows_internet\":" << (windows_has_internet() ? "true" : "false")
+                  << ",\"dns_ms\":" << n.dns_ms << ",\"connect_ms\":" << n.connect_ms
+                  << ",\"clock_behind_s\":" << n.clock_behind_s << ",\"share\":\"" << json_escape_str(n.share)
+                  << "\",\"share_wanted\":" << (share.enabled() ? "true" : "false")
+                  << (n.answered ? "" : ",\"error\":\"macOS did not answer. Try again in a moment.\"") << "}";
+                resp = http_response(200, "OK", o.str());
+            }
         } else if (method == "GET" && path == "/api/setup/plan") {
             auto p = provisioner.plan();
             const auto storage_utf8 = wsm::runtime::runtime_storage_path(wsm_root).u8string();
@@ -1376,7 +1338,7 @@ int main() {
         } else if (method == "POST" && path == "/api/setup/storage") {
             std::string error;
             if (provisioner.busy() || runtime.status().pid || std::filesystem::exists(wsm_root + "\\runtime\\config\\setup-running")) {
-                error = "Stop setup before changing its storage location.";
+                error = runtime.status().pid ? "Shut down macOS first (Settings > macOS), then choose its storage location." : "Wait until setup has finished, then choose the storage location.";
             } else {
                 const auto selected = pick_storage_folder();
                 if (selected.empty()) {
@@ -1455,7 +1417,7 @@ int main() {
         } else if (method == "GET" && path == "/ui/setup.js") {
             resp = http_response(200, "OK", read_file_text(ui_dir + "\\setup.js"), "application/javascript; charset=utf-8");
         } else if (method == "GET" && path == "/api/apps/icon") {
-            std::string id = query.rfind("id=", 0) == 0 ? url_decode(query.substr(3)) : "";
+            std::string id = query.rfind("id=", 0) == 0 ? wsm::runtime::url_decode(query.substr(3)) : "";
             wsm::runtime::AppBundleInfo info;
             std::string png;
             if (!id.empty() && apps.find(id, info)) png = icon_png_cached(wsm_root, info);
@@ -1530,7 +1492,7 @@ int main() {
                  << ",\"headless\":" << (vm_cfg.headless ? "true" : "false")
                  << ",\"reims_vgpu\":" << (vm_cfg.enable_reims_vgpu ? "true" : "false")
                  << ",\"compositor_gpu\":\"" << json_escape_str(compositor.gpu_adapter_name())
-                 << "\",\"audio_device\":\"" << json_escape_str(audio.device_name())
+                 << "\",\"audio_device\":\"" << json_escape_str(wsm::services::default_output_name())
                  << "\"}";
             resp = http_response(200, "OK", body.str());
         } else if (method == "GET" && path == "/api/vm/log") {
@@ -1975,6 +1937,7 @@ int main() {
             if (!apps.find(app_id, info)) {
                 resp = http_response(404, "Not Found", "{\"ok\":false,\"error\":\"App not found\"}");
             } else {
+                apps_lock.unlock();   // macOS may have to start first
                 std::string start_err;
                 // Opens the app inside the runtime; its windows then appear on the Windows desktop.
                 // A paused runtime resumes instantly; a cold one boots, and the open is retried
@@ -2018,6 +1981,7 @@ int main() {
             if (!apps.find(app_id, info)) {
                 resp = http_response(404, "Not Found", "{\"ok\":false,\"error\":\"App not found\"}");
             } else {
+                apps_lock.unlock();
                 const std::string r = streamer.check_app(info.bundle_path);
                 const std::string reason = r.substr(0, r.find(' '));
                 const std::string detail = r.find(' ') == std::string::npos ? "" : r.substr(r.find(' ') + 1);
@@ -2100,7 +2064,7 @@ int main() {
             for (size_t i = 0; i < wins.size(); ++i) {
                 body << "{\"id\":" << wins[i].window_id
                      << ",\"pid\":" << wins[i].pid
-                     << ",\"title\":\"" << wins[i].title << "\""
+                     << ",\"title\":\"" << json_escape_str(wins[i].title) << "\""
                      << ",\"width\":" << wins[i].width
                      << ",\"height\":" << wins[i].height
                      << ",\"frames\":" << wins[i].frames_presented << "}"
@@ -2112,11 +2076,94 @@ int main() {
             resp = http_response(404, "Not Found", "{\"error\":\"not_found\"}");
         }
 
-        send(client, resp.c_str(), static_cast<int>(resp.size()), 0);
-        closesocket(client);
+        for (size_t sent = 0; sent < resp.size();) {
+            const int n = send(client, resp.c_str() + sent, static_cast<int>(resp.size() - sent), 0);
+            if (n <= 0) break;
+            sent += static_cast<size_t>(n);
+        }
+    };
+    while (g_running.load()) {
+        const auto tray_action = tray_request.exchange(-1);
+        if (tray_action == static_cast<int>(wsm::runtime::TrayAction::Open)) {
+            wchar_t executable[32768]{}; GetModuleFileNameW(nullptr, executable, 32768);
+            const auto manager = std::filesystem::path(executable).parent_path() / "WsmManager.exe";
+            ShellExecuteW(nullptr, L"open", manager.c_str(), nullptr, manager.parent_path().c_str(), SW_SHOWNORMAL);
+        } else if (tray_action == static_cast<int>(wsm::runtime::TrayAction::Desktop)) {
+            // Already the full desktop: to the front. Otherwise macOS restarts into it, so ask.
+            const auto mode = runtime.desktop_mode();
+            if (runtime.status().pid && mode == wsm::runtime::DesktopMode::Off &&
+                MessageBoxW(nullptr, L"macOS restarts to open its full desktop. Open Mac apps will close.", L"WSM",
+                            MB_OKCANCEL | MB_ICONQUESTION | MB_SETFOREGROUND) != IDOK) continue;
+            if (!desktop_blocked()) switch_desktop(mode == wsm::runtime::DesktopMode::Off ? wsm::runtime::DesktopMode::Window : mode);
+        } else if (tray_action == static_cast<int>(wsm::runtime::TrayAction::StopRuntime)) {
+            if (!provisioner.busy()) {
+                if (streamer.watching()) streamer.quick("sudo shutdown -h now", nullptr, 5000);
+                std::string stop_error; runtime.shutdown(stop_error);
+            }
+        } else if (tray_action == static_cast<int>(wsm::runtime::TrayAction::Quit)) {
+            // Finish normal guest shutdown when possible. During setup stop only our
+            // supervised children; the image, partial downloads and disk stay on disk.
+            if (!provisioner.busy()) {
+                if (streamer.watching()) streamer.quick("sudo shutdown -h now", nullptr, 5000);
+                std::string stop_error; runtime.shutdown(stop_error);
+            }
+            wsm::runtime::stop_child_processes();
+            // A VM can predate this daemon (hot-swap). Its verified QMP endpoint is
+            // installation-local; never terminate QEMU processes by their name.
+            if (runtime.status().pid) {
+                std::string reply;
+                wsm::core::QmpUnixClient(runtime.qmp_socket()).execute("{\"execute\":\"quit\"}", reply, 3000);
+            }
+            HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            PROCESSENTRY32W entry{}; entry.dwSize = sizeof(entry);
+            wchar_t self[32768]{}; GetModuleFileNameW(nullptr, self, 32768);
+            const auto manager = std::filesystem::path(self).parent_path() / "WsmManager.exe";
+            if (snapshot != INVALID_HANDLE_VALUE && Process32FirstW(snapshot, &entry)) do {
+                if (_wcsicmp(entry.szExeFile, L"WsmManager.exe") != 0 ||
+                    !wsm::runtime::process_runs_executable(entry.th32ProcessID, manager)) continue;
+                HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, entry.th32ProcessID);
+                if (!process) continue;
+                EnumWindows([](HWND window, LPARAM pid) -> BOOL {
+                    DWORD owner = 0; GetWindowThreadProcessId(window, &owner);
+                    if (owner == static_cast<DWORD>(pid)) PostMessageW(window, WM_CLOSE, 0, 0);
+                    return TRUE;
+                }, entry.th32ProcessID);
+                if (WaitForSingleObject(process, 3000) == WAIT_TIMEOUT &&
+                    wsm::runtime::process_runs_executable(entry.th32ProcessID, manager)) TerminateProcess(process, 0);
+                CloseHandle(process);
+            } while (Process32NextW(snapshot, &entry));
+            if (snapshot != INVALID_HANDLE_VALUE) CloseHandle(snapshot);
+            tray.stop(); closesocket(listen_sock);
+            // Setup workers may be unwinding after their child process exits. Exit as
+            // one process rather than destroy objects still captured by those workers.
+            ExitProcess(0);
+        }
+        fd_set fds;
+        FD_ZERO(&fds);
+        FD_SET(listen_sock, &fds);
+        timeval tv{0, 250000};
+        if (select(0, &fds, nullptr, nullptr, &tv) <= 0) continue;
+
+        SOCKET client = accept(listen_sock, nullptr, nullptr);
+        if (client == INVALID_SOCKET) continue;
+
+        ++serving;
+        std::thread([&serve, &serving, client] {
+            try { serve(client); }
+            catch (const std::exception& e) {
+                std::cerr << "[wsmd] request failed: " << e.what() << "\n";
+                const std::string resp = http_response(500, "Internal Server Error", "{\"ok\":false,\"error\":\"WSM couldn't finish this. Try again.\"}");
+                send(client, resp.c_str(), static_cast<int>(resp.size()), 0);
+            }
+            closesocket(client);
+            --serving;
+        }).detach();
     }
 
     closesocket(listen_sock);
+    // A request still at work uses everything below; macOS can take 90 seconds to shut down.
+    for (int i = 0; i < 1000 && serving.load(); ++i) Sleep(100);
+    if (serving.load()) ExitProcess(0);
     guest_bridge.stop();
     audio.shutdown();
     clipboard.stop();

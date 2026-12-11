@@ -12,6 +12,7 @@
 #include "wsm/host_probe.hpp"
 #include "wsm/webdav_server.hpp"
 #include "wsm/host_timezone.hpp"
+#include "wsm/guest_ssh_probe.hpp"
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -86,12 +87,38 @@ int64_t now_ms() {
 
 // Runtime-side window reporter. Prints "S <w> <h>" once, then "W <list>" whenever the set of
 // windows or their geometry changes ("K" as a keepalive otherwise). Entries are
-// wid|pid|layer|x|y|w|h|owner|bundle, separated by ';'. Runs until the SSH session closes.
+// wid|pid|layer|x|y|w|h|owner|bundle|parent, separated by ';'. Runs until the SSH session closes.
 const char* kWindowScript = R"JXA(
 ObjC.import('CoreGraphics'); ObjC.import('AppKit');
 // Declared as returning an object, so the list can be released below: JXA never does, and the
 // reporter grew by ~200 MB an hour (upstream #219).
 ObjC.bindFunction('CGWindowListCopyWindowInfo', ['id', ['unsigned int', 'unsigned int']]);
+// Which window another one belongs to (window_tree.hpp). Private to macOS: without it the parents
+// stay 0 and the host goes by the bounds.
+var tree = true;
+try {
+  ObjC.bindFunction('SLSMainConnectionID', ['int', []]);
+  ObjC.bindFunction('SLSWindowQueryWindows', ['id', ['int', 'id', 'int']]);
+  ObjC.bindFunction('SLSWindowQueryResultCopyWindows', ['id', ['id']]);
+  ObjC.bindFunction('SLSWindowIteratorAdvance', ['bool', ['id']]);
+  ObjC.bindFunction('SLSWindowIteratorGetParentID', ['unsigned int', ['id']]);
+  ObjC.bindFunction('SLSWindowIteratorGetWindowID', ['unsigned int', ['id']]);
+} catch (e) { tree = false; }
+function parents(ids) {
+  var by = {};
+  if (!tree || ids.length < 2) return by;
+  try {
+    var q = $.SLSWindowQueryWindows($.SLSMainConnectionID(), $(ids), 0);
+    if (!q || q.isNil()) return by;
+    var it = $.SLSWindowQueryResultCopyWindows(q);
+    if (it && !it.isNil()) {
+      while ($.SLSWindowIteratorAdvance(it)) by[$.SLSWindowIteratorGetWindowID(it)] = $.SLSWindowIteratorGetParentID(it);
+      it.release;
+    }
+    q.release;
+  } catch (e) { tree = false; }
+  return by;
+}
 var so = $.NSFileHandle.fileHandleWithStandardOutput;
 function out(s) { so.writeData($(s + "\n").dataUsingEncoding($.NSUTF8StringEncoding)); }
 // The runtime's desktop is one flat colour. Nothing else is ever shown, and the host turns
@@ -163,8 +190,10 @@ while (true) {
     var bundle = bid(w.kCGWindowOwnerPID);
     if (bundle === "__WSM_RESTORE_PLACEHOLDER__") continue; // frozen session previews are not app windows
     r.push([w.kCGWindowNumber, w.kCGWindowOwnerPID, L, Math.round(b.X), Math.round(b.Y),
-            Math.round(b.Width), Math.round(b.Height), o.replace(/[|;]/g, " "), bundle].join("|"));
+            Math.round(b.Width), Math.round(b.Height), o.replace(/[|;]/g, " "), bundle]);
   }
+  var up = parents(r.map(function (w) { return w[0]; }));
+  r = r.map(function (w) { return w.concat(up[w[0]] || 0).join("|"); });
   if (setup !== lastSetup) { out("A " + (setup ? "1" : "0")); lastSetup = setup; }
   var s = r.join(";");
   if (s != last || ++n % 80 == 0) { out("W " + s); last = s; } else out("K");
@@ -571,6 +600,20 @@ void WindowStreamer::open_dropped_files(uint64_t host_window_id, const std::vect
     }).detach();
 }
 
+GuestNetwork WindowStreamer::check_network() {
+    std::string out, url;
+    { std::lock_guard<std::mutex> lk(share_mu_); if (share_on_) url = share_url_; }
+    if (url.find('\'') != std::string::npos) url.clear();
+    quick(guest_network_command(url), &out, 25000, false);
+    return parse_guest_network(out, static_cast<int64_t>(time(nullptr)));
+}
+
+void WindowStreamer::repair_network() {
+    quick(guest_network_repair_command(), nullptr, 25000, false);
+    quick(guest_clock_command(static_cast<int64_t>(time(nullptr))), nullptr, 15000, false);
+    mount_share();
+}
+
 void WindowStreamer::mount_share() {
     std::string url;
     bool on;
@@ -779,6 +822,9 @@ void WindowStreamer::watch_loop() {
             continue;
         }
         setup_detection_known_.store(false);
+        // macOS is off, paused or still starting: an ssh.exe every two seconds would find out no
+        // more than one connection does.
+        if (!ssh_answers(runtime_ssh_port(root_), 2000)) { Sleep(2000); continue; }
         std::string desktop;
         if (guest_exec(desktop_probe_command(), &desktop, 15000) != 0) { Sleep(2000); continue; }
         if (desktop.rfind("UAU ", 0) == 0) {
@@ -857,6 +903,7 @@ void WindowStreamer::watch_loop() {
                     int w = 0, h = 0;
                     if (std::sscanf(line.c_str() + 2, "%d %d", &w, &h) == 2 && w > 0 && h > 0) {
                         std::lock_guard<std::mutex> lk(mu_);
+                        if (screen_w_ != w || screen_h_ != h) { fitted_.clear(); sized_.clear(); }
                         screen_w_ = w; screen_h_ = h;
                     }
                     if (!watching_.exchange(true)) {
@@ -867,15 +914,19 @@ void WindowStreamer::watch_loop() {
                             if (!running_.load()) return;
                             // scp doesn't create folders, and cache cleanup inside macOS can remove it.
                             quick("mkdir -p ~/Library/Caches/WSM/icons ~/Library/Caches/WSM/inbox", nullptr, 15000);
+                            // macOS was started, or resumed after a pause that stopped its clock.
+                            guest_exec(guest_clock_command(static_cast<int64_t>(time(nullptr))), nullptr, 20000);
                             if (const std::string set_zone = guest_timezone_command(host_timezone()); !set_zone.empty())
                                 guest_exec(set_zone, nullptr, 20000);
+                            // Before the clean-up, which can take two minutes: the Windows drives are
+                            // there with the first app, and don't depend on it.
+                            mount_share();
                             if (copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-trim.sh", "Library/Caches/WSM/wsm-trim.sh")) {
                                 std::string out;
                                 int trc = guest_exec(std::string("zsh ~/Library/Caches/WSM/wsm-trim.sh") +
                                                      (full_desktop_.load() ? " --desktop" : ""), &out, 120000);
                                 trim_report_ = out;
                                 if (!full_desktop_.load()) prewarm_apps();
-                                mount_share();
                                 // After the first app launch has had the disk to itself.
                                 std::thread([this] {
                                     for (int i = 0; i < 60 && running_.load(); ++i) Sleep(1000);
@@ -1043,6 +1094,7 @@ void WindowStreamer::apply_window_list(const std::string& reported) {
         g.x = std::stoi(f[3]); g.y = std::stoi(f[4]);
         g.w = std::stoi(f[5]); g.h = std::stoi(f[6]);
         g.owner = f[7]; g.bundle = f.size() > 8 ? f[8] : "";
+        if (f.size() > 9) g.parent = static_cast<uint32_t>(std::strtoul(f[9].c_str(), nullptr, 10));
         g.z = static_cast<int>(seen.size());   // list is back to front
         {
             // Started hidden by prewarm_apps and not opened yet: not on the Windows desktop.
@@ -1068,12 +1120,17 @@ void WindowStreamer::apply_window_list(const std::string& reported) {
             sig += std::to_string(wid) + ":" + std::to_string(g.z) + ":" + std::to_string(g.x) + "," + std::to_string(g.y) + "," +
                    std::to_string(g.w) + "," + std::to_string(g.h) + ";";
         if (sig != stack_sig_ && list != kDisconnected) { stack_sig_ = sig; stack_changed_ms_.store(now_ms()); }
+        std::map<int, uint32_t> by_z;
+        for (auto& [wid, g] : seen) if (app_layer(g.layer)) by_z[g.z] = wid;
+        std::string order;
+        for (auto& [z, wid] : by_z) order += std::to_string(wid) + ";";
+        if (order != order_sig_ && list != kDisconnected) { order_sig_ = order; order_changed_ms_.store(now_ms()); }
     }
     // Windows behaviour: closing an app's last window quits the app. Only apps that had a
     // window streamed (so a launching app with no window yet is left alone), after a short grace.
     {
         std::map<uint32_t, int> now_count;
-        for (auto& [wid, g] : seen) if (app_layer(g.layer)) now_count[g.pid]++;
+        for (auto& [wid, g] : seen) if (app_layer(g.layer) && !g.parent) now_count[g.pid]++;
         int64_t t = now_ms();
         for (auto& [wid, g] : wins_) {
             if (!app_layer(g.layer) || g.owner == "Finder" || g.bundle == "com.apple.finder" ||
@@ -1110,11 +1167,14 @@ void WindowStreamer::apply_window_list(const std::string& reported) {
     for (uint32_t wid : gone) {
         compositor_.destroy_window(kIdBase | wid);
         wins_.erase(wid);
+        win_offset_.erase(wid);
     }
+    std::set<uint32_t> changed;
     for (auto& [wid, s] : seen) {
         auto it = wins_.find(wid);
         if (it == wins_.end()) {
             wins_[wid] = s;
+            wins_[wid].seen_ms = now_ms();
             // Menus of the bar's app that hang from the menu bar (moving along the bar opens the
             // next one without a click), their submenus, and anything right after a click on
             // the bar belong under WSM's bar. Placed by the app's window offset instead, the
@@ -1125,39 +1185,53 @@ void WindowStreamer::apply_window_list(const std::string& reported) {
                 if (s.y <= menubar_h_ + 12 || sibling_open || now_ms() - menubar_click_ms_.load() < 3000)
                     wins_[wid].menubar_child = true;
             }
-            // A normal-layer window that opens inside another window of its app, hanging from
-            // that window's toolbar, is a list or popover of it (Safari's address bar suggestions,
-            // issue #162): shown as a menu. As a window of its own it took a taskbar button,
-            // focus and a raising click on its top row, which chose a suggestion: typing in the
-            // address bar "stuck" and windows multiplied.
-            if (s.layer == 0 && !wins_[wid].menubar_child) {
-                for (const auto& [ow, o] : wins_) {
-                    if (ow == wid || ow == kMenuBarWid || o.pid != s.pid || o.layer != 0 || o.toolbar_popup) continue;
-                    const bool inside = s.x >= o.x - 2 && s.y >= o.y && s.x + s.w <= o.x + o.w + 2 && s.y + s.h <= o.y + o.h + 2;
-                    if (inside && s.y - o.y <= 140 && 2ll * s.w * s.h < 1ll * o.w * o.h) {
-                        wins_[wid].toolbar_popup = true;
-                        wins_[wid].layer = kPopupLayer;
-                        break;
-                    }
-                }
-            }
-            sync_host_window(wins_[wid]);
+            changed.insert(wid);
             if (s.bundle == "com.apple.iphonesimulator" && app_layer(s.layer)) tune_simulators();
         } else {
             GuestWin& g = it->second;
             bool moved = g.x != s.x || g.y != s.y || g.w != s.w || g.h != s.h;
-            g.x = s.x; g.y = s.y; g.w = s.w; g.h = s.h; g.layer = g.toolbar_popup ? kPopupLayer : s.layer; g.z = s.z;
-            if (moved) { g.last_hash = 0; g.changed_ms = now_ms(); sync_host_window(g); }
+            g.x = s.x; g.y = s.y; g.w = s.w; g.h = s.h; g.layer = s.layer; g.z = s.z; g.parent = s.parent;
+            if (moved) { g.last_hash = 0; g.changed_ms = now_ms(); changed.insert(wid); }
             // An app still launching reports no bundle ID with its first window (macOS has not
             // registered it yet): its taskbar button had no icon and no group of its own for
             // good. Once the ID comes, the window takes them.
             if (g.bundle.empty() && !s.bundle.empty()) {
                 g.bundle = s.bundle;
                 g.created = false;
-                sync_host_window(g);
+                changed.insert(wid);
             }
         }
     }
+    // What belongs to what, from the whole new list.
+    std::map<uint32_t, TreeWindow> tree = tree_of(wins_);
+    for (auto& [wid, g] : wins_) {
+        if (wid == kMenuBarWid || g.menubar_child) continue;
+        g.had_parent = g.had_parent || g.parent;
+        // A menu keeps the window it opened from, also when another one comes to the front. What
+        // macOS named a parent for and doesn't any more (a popover torn off) is a window now.
+        const bool keeps = g.owner_wid && !g.had_parent && wins_.count(g.owner_wid);
+        const uint32_t owner = keeps ? g.owner_wid : owner_window(tree[wid], tree);
+        if (!g.hosted && !owner) {
+            if (waits_for_parent(tree[wid], tree, now_ms() - g.seen_ms)) { changed.erase(wid); continue; }
+            changed.insert(wid);
+        }
+        // Two app windows side by side never own each other by their bounds after the first moment:
+        // only what macOS itself says still counts then.
+        const bool late_guess = owner && !g.parent && app_layer(g.layer) && now_ms() - g.seen_ms > 1500;
+        if (!(late_guess && !g.owner_wid) && owner != g.owner_wid) {
+            if (g.hosted) { compositor_.destroy_window(kIdBase | wid); g.hosted = g.created = false; }   // another kind of window
+            g.owner_wid = owner;
+            changed.insert(wid);
+        }
+        if (g.owner_wid) {
+            g.layer = kPopupLayer;
+            if (!g.hosted && !inside_window(tree[wid], tree[g.owner_wid])) changed.insert(wid);
+        }
+    }
+    // Owners first: a Windows window can only be made for an owner that is there.
+    for (const bool owned : {false, true})
+        for (const uint32_t wid : changed)
+            if (auto it = wins_.find(wid); it != wins_.end() && (it->second.owner_wid != 0) == owned) sync_host_window(it->second);
     if (!disconnected) leave_native_fullscreen();
 }
 
@@ -1170,8 +1244,14 @@ void WindowStreamer::sync_host_window(GuestWin& g) {
         d.style_flags = (1u << 3) | (1u << 6);   // guest-drawn, menu-like (no focus, topmost)
         d.bounds = {g.x + menubar_off_.first, g.y + menubar_off_.second, g.w, g.h};
         d.visible = 1;
+        g.hosted = true;
         compositor_.create_or_update_window(d, g.wid == kMenuBarWid ? "Menu bar" : g.owner);
         return;
+    }
+    const auto parent = g.owner_wid ? wins_.find(g.owner_wid) : wins_.end();
+    if (parent != wins_.end() && !g.hosted) {
+        const auto tree = tree_of({{g.wid, g}, *parent});
+        if (inside_window(tree.at(g.wid), tree.at(g.owner_wid))) return;     // its window shows it
     }
     auto off = pid_offset_.find(g.pid);
     if (off == pid_offset_.end()) {
@@ -1194,7 +1274,11 @@ void WindowStreamer::sync_host_window(GuestWin& g) {
     d.window_id = kIdBase | g.wid;
     d.pid = g.pid;
     d.style_flags = (1u << 3) | (!app_layer(g.layer) ? (1u << 6) : 0u);
-    d.bounds = {g.x + off->second.first, g.y + off->second.second, g.w, g.h};
+    if (parent == wins_.end()) win_offset_.emplace(g.wid, off->second);
+    else d.parent_window_id = kIdBase | g.owner_wid;
+    const auto at = offset_of(g);
+    d.bounds = {g.x + at.first, g.y + at.second, g.w, g.h};
+    g.hosted = true;
     d.visible = 1;
     compositor_.create_or_update_window(d, g.owner);
     if (!g.created) {
@@ -1223,6 +1307,31 @@ void WindowStreamer::sync_host_window(GuestWin& g) {
     }
 }
 
+// Caller holds mu_.
+std::pair<int, int> WindowStreamer::offset_of(const GuestWin& g) const {
+    if (const auto it = win_offset_.find(g.owner_wid ? g.owner_wid : g.wid); it != win_offset_.end()) return it->second;
+    const auto it = pid_offset_.find(g.pid);
+    return it == pid_offset_.end() ? std::pair<int, int>{0, 0} : it->second;
+}
+
+// Caller holds mu_.
+void WindowStreamer::set_offset(const GuestWin& g, int x, int y) {
+    const std::pair<int, int> to{x, y};
+    pid_offset_[g.pid] = to;
+    if (auto [it, added] = win_offset_.emplace(g.wid, to); !added) {
+        if (it->second == to) return;
+        it->second = to;
+    }
+    for (auto& [wid, w] : wins_) if (w.owner_wid == g.wid && w.hosted) sync_host_window(w);
+}
+
+std::map<uint32_t, TreeWindow> WindowStreamer::tree_of(const std::map<uint32_t, GuestWin>& wins) {
+    std::map<uint32_t, TreeWindow> tree;
+    for (const auto& [wid, g] : wins)
+        if (wid != kMenuBarWid && !g.menubar_child) tree[wid] = {wid, g.pid, g.parent, g.layer, g.x, g.y, g.w, g.h, g.z};
+    return tree;
+}
+
 bool WindowStreamer::lookup(uint64_t host_id, GuestWin& out) const {
     if ((host_id & kIdBase) == 0) return false;
     std::lock_guard<std::mutex> lk(mu_);
@@ -1237,7 +1346,8 @@ bool WindowStreamer::focus_guest_window(const GuestWin& g, bool pointer_click, i
     std::vector<FocusBounds> windows; int sw = 0, sh = 0;
     {
         std::lock_guard<std::mutex> lock(mu_);
-        for (const auto& [wid, w] : wins_) if (wid != kMenuBarWid) windows.push_back({w.x,w.y,w.w,w.h,w.z});
+        // What belongs to this window doesn't cover it: a click on its popover is a click in it.
+        for (const auto& [wid, w] : wins_) if (wid != kMenuBarWid && (w.owner_wid == 0 || w.owner_wid != g.wid)) windows.push_back({w.x,w.y,w.w,w.h,w.z});
         sw = screen_w_; sh = screen_h_;
     }
     if (pointer_click && !guest_point_covered(x, y, g.z, windows)) return true;
@@ -1248,6 +1358,7 @@ bool WindowStreamer::focus_guest_window(const GuestWin& g, bool pointer_click, i
         // This activates the real guest window in HID order before the actual
         // click, rather than waiting behind a potentially slow SSH/open call.
         last_raise_pid_ = g.pid; last_raise_ms_ = now;
+        raised_wid_ = g.wid; raised_ms_ = now;
         queue_abs(point->first, point->second);
         queue_events("E{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"left\"}}");
         queue_events("E{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"left\"}}");
@@ -1414,6 +1525,64 @@ void WindowStreamer::vnc_loop() {
     }
 }
 
+// Parts of a window that other windows cover inside the runtime (in its own pixels).
+std::vector<WindowStreamer::Rc> WindowStreamer::covering(const GuestWin& g, const std::vector<GuestWin>& list, double sx, double sy,
+                                                         int px, int py, int pw, int ph) {
+    std::vector<Rc> cover;
+    for (const GuestWin& w2 : list) {
+        if (w2.wid == g.wid || w2.z <= g.z || w2.wid == kMenuBarWid) continue;   // WSM's bar: not in the runtime
+        // The app's own dropdowns, popovers, sheets and menus: nothing foreign to hide
+        // (their own Windows window covers that spot), and masking them froze the parent
+        // around them, e.g. Safari's address bar above its Favorites dropdown.
+        // Except menus opened from WSM's menu bar: on Windows they hang from the bar, so
+        // their pixels inside the app's window would show as a second copy of the menu.
+        if (w2.pid == g.pid && !w2.menubar_child) continue;
+        // Plus its shadow, which macOS draws outside the window's bounds (deeper below).
+        const int sh_side = app_layer(w2.layer) ? 28 : 12, sh_below = app_layer(w2.layer) ? 44 : 16;
+        int ox0 = static_cast<int>((w2.x - sh_side) * sx) - px, oy0 = static_cast<int>((w2.y - sh_side) * sy) - py;
+        int ox1 = static_cast<int>((w2.x + w2.w + sh_side) * sx) - px, oy1 = static_cast<int>((w2.y + w2.h + sh_below) * sy) - py;
+        ox0 = std::max(ox0, 0); oy0 = std::max(oy0, 0); ox1 = std::min(ox1, pw); oy1 = std::min(oy1, ph);
+        if (ox0 < ox1 && oy0 < oy1) cover.push_back({ox0, oy0, ox1, oy1});
+    }
+    return cover;
+}
+
+WindowStreamer::PixelArea WindowStreamer::area_of(const GuestWin& g, double sx, double sy, int fw, int fh) {
+    PixelArea a{static_cast<int>(g.x * sx), static_cast<int>(g.y * sy), static_cast<int>(g.w * sx), static_cast<int>(g.h * sy)};
+    if (a.x < 0) { a.w += a.x; a.x = 0; }
+    if (a.y < 0) { a.h += a.y; a.y = 0; }
+    a.w = std::min(a.w, fw - a.x);
+    a.h = std::min(a.h, fh - a.y);
+    return a;
+}
+
+// Its pixels on the Mac screen aren't its own right now, or not whole: the last picture stays.
+bool WindowStreamer::holds_picture(const GuestWin& g, const std::vector<GuestWin>& list, bool shown, bool user_resizing) {
+    const int64_t now = now_ms();
+    // While a window is moving inside the runtime, its reported bounds trail the pixels;
+    // presenting then would show the wrong area (flicker). Wait until it settles.
+    if (now - g.changed_ms < 60) return true;
+    PictureState picture;
+    picture.app_window = app_layer(g.layer);
+    picture.shown = shown;
+    picture.missing = g.missing > 0;
+    picture.seen_ms = now - g.seen_ms;
+    picture.order_ms = now - order_changed_ms_.load();
+    const uint32_t raised = raised_wid_.load();
+    for (const GuestWin& o : list)
+        if (o.wid != kMenuBarWid && o.pid != g.pid && app_layer(o.layer) && o.x < g.x + g.w && g.x < o.x + o.w && o.y < g.y + g.h && g.y < o.y + o.h) {
+            picture.covered = picture.covered || o.z > g.z;
+            if (o.wid == raised) picture.raise_ms = now - raised_ms_.load();
+        }
+    if (g.wid != kMenuBarWid && !user_resizing && !picture_is_its_own(picture)) return true;
+    // An app moving or resizing its own window (a player fitting a new video, a window
+    // animating open or to a new size) reports its bounds after the pixels have already
+    // moved, frame by frame, so each crop in between held a strip of the macOS desktop
+    // at one edge. Keep the last whole frame until the bounds have stopped changing.
+    // A resize the user drags on Windows stays live: there the pixels follow the edge.
+    return !user_resizing && shown && now - g.changed_ms < 250;
+}
+
 void WindowStreamer::capture_loop() {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     std::vector<uint8_t> shot, crop;                 // shot: screendump pixels (RGB)
@@ -1431,7 +1600,7 @@ void WindowStreamer::capture_loop() {
         std::set<uint32_t> full;   // in Windows fullscreen: square corners
         {
             std::lock_guard<std::mutex> lk(mu_);
-            for (auto& [wid, g] : wins_) list.push_back(g);
+            for (auto& [wid, g] : wins_) if (g.hosted) list.push_back(g);
             resizing = resize_window_;
             for (auto& [wid, saved] : host_fullscreen_) full.insert(wid);
         }
@@ -1542,23 +1711,10 @@ void WindowStreamer::capture_loop() {
         struct Out { uint32_t wid; int pw, ph, y0, y1; bool full; std::vector<uint8_t> px; double radius = 24; };
         std::vector<Out> outs;
         for (const GuestWin& g : list) {
-            int px = static_cast<int>(g.x * sx), py = static_cast<int>(g.y * sy);
-            int pw = static_cast<int>(g.w * sx), ph = static_cast<int>(g.h * sy);
-            if (px < 0) { pw += px; px = 0; }
-            if (py < 0) { ph += py; py = 0; }
-            if (px + pw > fw) pw = fw - px;
-            if (py + ph > fh) ph = fh - py;
+            const auto [px, py, pw, ph] = area_of(g, sx, sy, fw, fh);
             if (pw <= 0 || ph <= 0) continue;
-            // While a window is moving inside the runtime, its reported bounds trail the pixels;
-            // presenting then would show the wrong area (flicker). Wait until it settles.
-            if (now_ms() - g.changed_ms < 60) continue;
-            // An app moving or resizing its own window (a player fitting a new video, a window
-            // animating open or to a new size) reports its bounds after the pixels have already
-            // moved, frame by frame, so each crop in between held a strip of the macOS desktop
-            // at one edge. Keep the last whole frame until the bounds have stopped changing.
-            // A resize the user drags on Windows stays live: there the pixels follow the edge.
             const bool user_resizing = resizing == (kIdBase | g.wid);
-            if (!user_resizing && prev.count(g.wid) && now_ms() - g.changed_ms < 250) continue;
+            if (holds_picture(g, list, prev.count(g.wid) != 0, user_resizing)) { redo.insert(g.wid); continue; }
             auto geom = std::make_tuple(px, py, pw, ph);
             bool geom_changed = prev_geom[g.wid] != geom;
             // Nothing changed inside this window: no work at all.
@@ -1567,23 +1723,7 @@ void WindowStreamer::capture_loop() {
             if (settled) redo.erase(g.wid); else redo.insert(g.wid);
             // Parts covered by other windows inside the runtime (crop-relative pixel rects).
             // Those pixels belong to the other app; they're masked below.
-            struct Rc { int x0, y0, x1, y1; };
-            std::vector<Rc> cover;
-            for (const GuestWin& w2 : list) {
-                if (w2.wid == g.wid || w2.z <= g.z || w2.wid == kMenuBarWid) continue;   // WSM's bar: not in the runtime
-                // The app's own dropdowns, popovers, sheets and menus: nothing foreign to hide
-                // (their own Windows window covers that spot), and masking them froze the parent
-                // around them, e.g. Safari's address bar above its Favorites dropdown.
-                // Except menus opened from WSM's menu bar: on Windows they hang from the bar, so
-                // their pixels inside the app's window would show as a second copy of the menu.
-                if (w2.pid == g.pid && !w2.menubar_child) continue;
-                // Plus its shadow, which macOS draws outside the window's bounds (deeper below).
-                const int sh_side = app_layer(w2.layer) ? 28 : 12, sh_below = app_layer(w2.layer) ? 44 : 16;
-                int ox0 = static_cast<int>((w2.x - sh_side) * sx) - px, oy0 = static_cast<int>((w2.y - sh_side) * sy) - py;
-                int ox1 = static_cast<int>((w2.x + w2.w + sh_side) * sx) - px, oy1 = static_cast<int>((w2.y + w2.h + sh_below) * sy) - py;
-                ox0 = std::max(ox0, 0); oy0 = std::max(oy0, 0); ox1 = std::min(ox1, pw); oy1 = std::min(oy1, ph);
-                if (ox0 < ox1 && oy0 < oy1) cover.push_back({ox0, oy0, ox1, oy1});
-            }
+            const auto cover = covering(g, list, sx, sy, px, py, pw, ph);
             {
                 std::lock_guard<std::mutex> lk(mu_);
                 if (auto wi = wins_.find(g.wid); wi != wins_.end()) wi->second.covered_rects = static_cast<int>(cover.size());
@@ -1727,6 +1867,7 @@ void WindowStreamer::input_loop() {
     const std::string vmd = root_ + "\\runtime\\reims-ctl\\vms\\wsm-default";
     wsm::core::QmpSession qmp(vmd + "\\wsm-in.sock", vmd + "\\qmp.sock");
     std::set<std::string> held_keys;
+    std::deque<std::string> late;
     InputCadence cadence;
     HANDLE input_timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     if (!input_timer) input_timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
@@ -1753,7 +1894,14 @@ void WindowStreamer::input_loop() {
             // dropped: it used to be (break), together with the key releases queued in it, so
             // letters went missing and keys stayed down in macOS ("the keyboard is stuck").
             const std::string cmd = "{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[" + events + "]}}";
-            bool delivered = qmp.execute(cmd, resp, 3000);
+            // A paused macOS takes no input. What lets go of a key or button waits for it to go on
+            // (else it stays held down in macOS); the rest is out of date by then.
+            for (; !late.empty() && qmp.execute(late.front(), resp, 3000); late.pop_front()) {}
+            bool delivered = late.empty() && qmp.execute(cmd, resp, 3000);
+            if (!delivered && resp.find("VM not running") != std::string::npos) {
+                if (events.find("\"down\":false") != std::string::npos && late.size() < 64) late.push_back(cmd);
+                continue;
+            }
             for (int retry = 0; !delivered && retry < 2 && running_.load(); ++retry) {
                 Sleep(50);
                 delivered = qmp.execute(cmd, resp, 3000);
@@ -1794,7 +1942,8 @@ bool WindowStreamer::on_mouse_button(const proto::InputMouseButtonEvent& ev) {
     if (ev.pressed && !focus_guest_window(g, true, g.x + ev.x, g.y + ev.y)) {
         suppressed_buttons_.fetch_or(bit); return true;
     }
-    if (ev.pressed && ev.button == 0 && app_layer(g.layer) && ev.x >= 0 && ev.x < 90 && ev.y >= 0 && ev.y < 44) {
+    if (ev.pressed && ev.button == 0 && app_layer(g.layer) && ev.x >= 0 && ev.x < 90 && ev.y >= 0 && ev.y < 44 &&
+        !over_own_popup(g, g.x + ev.x, g.y + ev.y)) {
         std::lock_guard<std::mutex> lk(mu_);   // the red close button area of the title bar
         user_close_ms_[g.pid] = now_ms();
     }
@@ -1908,6 +2057,13 @@ void WindowStreamer::debug_key(const std::string& q) {
     queue_events("E{\"type\":\"key\",\"data\":{\"down\":false,\"key\":{\"type\":\"qcode\",\"data\":\"" + q + "\"}}}");
 }
 
+bool WindowStreamer::over_own_popup(const GuestWin& g, int x, int y) const {
+    std::lock_guard<std::mutex> lk(mu_);
+    for (const auto& [wid, w] : wins_)
+        if (w.owner_wid == g.wid && x >= w.x && y >= w.y && x < w.x + w.w && y < w.y + w.h) return true;
+    return false;
+}
+
 int WindowStreamer::hit_caption(uint64_t window_id, int x, int y) {
     GuestWin g;
     if (!lookup(window_id, g)) return 0;
@@ -1922,6 +2078,7 @@ int WindowStreamer::hit_caption(uint64_t window_id, int x, int y) {
         }
     }
     if (!app_layer(g.layer)) return 0;
+    if (over_own_popup(g, g.x + x, g.y + y)) return 0;      // not the bar, but a menu or popover on it
     // macOS's yellow button minimizes the Windows window (in the runtime it would hide the
     // window in the Dock, which nobody can see); green toggles host fullscreen without
     // creating a hidden macOS Space. Red goes to the app and closes its window properly.
@@ -2013,9 +2170,44 @@ void WindowStreamer::dump_loop() {
     }
 }
 
+void WindowStreamer::fit_to_monitor(uint32_t wid, int sw, int sh, int top) {
+    // The compositor is asked without mu_ (see menubar_loop).
+    RECT r{};
+    int l = 0, t = 0, right = 0, b = 0;
+    if (!compositor_.window_screen_rect(kIdBase | wid, l, t, right, b)) {
+        std::lock_guard<std::mutex> lk(mu_);
+        sized_.erase(wid);      // not shown yet: look again
+        return;
+    }
+    r = {l, t, right, b};
+    MONITORINFO mi{}; mi.cbSize = sizeof mi;
+    if (!GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mi)) return;
+    const float k = compositor_.ui_scale();
+    const RECT& wa = mi.rcWork;
+    const auto largest = largest_window(sw, sh, top, wa.right - wa.left, wa.bottom - wa.top, k);
+    Place p;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        const auto it = wins_.find(wid);
+        if (it == wins_.end()) return;
+        const GuestWin& g = it->second;
+        if (!too_large({g.x, g.y, g.w, g.h, g.z}, sw, largest)) return;
+        fitted_.insert(wid);
+        p.w = std::min(g.w, largest.first); p.h = std::min(g.h, largest.second);
+        p.x = std::clamp(g.x, 0, sw - p.w); p.y = std::clamp(g.y, top, std::max(top, sh - p.h));
+    }
+    p.wid = wid;
+    p.has_host = true;
+    const int ml = std::lround(wa.left / k), mt = std::lround(wa.top / k);
+    p.host_x = std::clamp(static_cast<int>(std::lround(l / k)), ml, ml + std::max(0, static_cast<int>((wa.right - wa.left) / k) - p.w));
+    p.host_y = std::clamp(static_cast<int>(std::lround(t / k)), mt, mt + std::max(0, static_cast<int>((wa.bottom - wa.top) / k) - p.h));
+    request_place(p);
+}
+
 void WindowStreamer::fit_offscreen_windows() {
     struct Fit { uint32_t wid, pid; int x, y, w, h, z; };
     std::vector<Fit> todo;
+    std::vector<uint32_t> fresh;
     std::vector<FocusBounds> all;
     int sw = 0, sh = 0, top_limit = 0;
     {
@@ -2028,19 +2220,20 @@ void WindowStreamer::fit_offscreen_windows() {
         }
         sw = screen_w_; sh = screen_h_;
         top_limit = menubar_h_ > 0 ? menubar_h_ : 30;
-        std::map<uint32_t, int> per_pid;
-        for (const auto& [wid, w] : wins_) if (wid != kMenuBarWid && w.layer == 0) per_pid[w.pid]++;
         for (auto it = fitted_.begin(); it != fitted_.end();) it = wins_.count(*it) ? std::next(it) : fitted_.erase(it);
         for (const auto& [wid, w] : wins_) {
             if (wid == kMenuBarWid) continue;
             all.push_back({w.x, w.y, w.w, w.h, w.z});
-            // One app window only: its Windows position is kept through the app's offset.
-            if (w.layer != 0 || fitted_.count(wid) || per_pid[w.pid] != 1 || now_ms() - w.changed_ms < 800) continue;
+            if (w.layer != 0 || fitted_.count(wid) || now_ms() - w.changed_ms < 800) continue;
+            // Once, when it appears: a size the user gives it later is theirs.
+            if (!host_fullscreen_.count(wid) && sized_.insert(wid).second) { fresh.push_back(wid); continue; }
             if (w.h > sh - top_limit || w.w > sw || w.y + w.h <= sh) continue;
             todo.push_back({wid, w.pid, w.x, w.y, w.w, w.h, w.z});
         }
         for (const auto& f : todo) fitted_.insert(f.wid);
+        for (auto it = sized_.begin(); it != sized_.end();) it = wins_.count(*it) ? std::next(it) : sized_.erase(it);
     }
+    for (const uint32_t wid : fresh) fit_to_monitor(wid, sw, sh, top_limit);
     for (const auto& f : todo) {
         const auto point = visible_title_point({f.x, f.y, f.w, f.h, f.z}, all, sw, sh);
         if (!point) continue;
@@ -2048,7 +2241,10 @@ void WindowStreamer::fit_offscreen_windows() {
         if (dy >= 0) continue;
         {
             std::lock_guard<std::mutex> lk(mu_);
-            pid_offset_[f.pid].second -= dy;   // the Windows window doesn't move
+            const auto it = wins_.find(f.wid);
+            if (it == wins_.end()) continue;
+            const auto at = offset_of(it->second);
+            set_offset(it->second, at.first, at.second - dy);   // the Windows window doesn't move
         }
         queue_abs(point->first, point->second);
         queue_events("E{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"left\"}}");
@@ -2146,7 +2342,7 @@ void WindowStreamer::on_resize_drag(uint64_t window_id, int phase, int edge, int
     std::pair<int, int> off{0, 0};
     {
         std::lock_guard<std::mutex> lk(mu_);
-        if (auto it = pid_offset_.find(g.pid); it != pid_offset_.end()) off = it->second;
+        off = offset_of(g);
     }
     const bool left = edge == WMSZ_LEFT || edge == WMSZ_BOTTOMLEFT;
     const bool right = edge == WMSZ_RIGHT || edge == WMSZ_BOTTOMRIGHT;
@@ -2159,6 +2355,8 @@ void WindowStreamer::on_resize_drag(uint64_t window_id, int phase, int edge, int
     int px = 0, py = 0;
     if (phase == 0) {
         grab(g.x, g.y, g.w, g.h, px, py);
+        // Behind another Mac window, the press went to that one and resized it instead.
+        if (!focus_guest_window(g, true, px, py)) return;
         {
             std::lock_guard<std::mutex> lk(mu_);
             resize_anchor_ = {px, py};
@@ -2201,7 +2399,7 @@ bool WindowStreamer::on_window_action(const proto::WindowActionEvent& ev) {
         // so later geometry updates from the runtime keep the Windows position.
         if (app_layer(g.layer)) {
             std::lock_guard<std::mutex> lk(mu_);
-            pid_offset_[g.pid] = {ev.arg1 - g.x, ev.arg2 - g.y};
+            set_offset(g, ev.arg1 - g.x, ev.arg2 - g.y);
         }
         return true;
     }
@@ -2263,7 +2461,7 @@ void WindowStreamer::set_host_fullscreen(const GuestWin& g, bool on) {
         if (compositor_.window_screen_rect(id, l, t, r, b)) { p.host_x = std::lround(l / k); p.host_y = std::lround(t / k); }
         std::lock_guard<std::mutex> lk(mu_);
         if (host_fullscreen_.count(g.wid)) return;
-        const auto off = pid_offset_.count(g.pid) ? pid_offset_[g.pid] : std::make_pair(0, 0);
+        const auto off = offset_of(g);
         host_fullscreen_[g.wid] = {g.x, g.y, g.w, g.h, g.x + off.first, g.y + off.second};
         const int top = menubar_h_ > 0 ? menubar_h_ : 30;
         p.x = 0; p.y = top; p.w = screen_w_; p.h = screen_h_ - top;
@@ -2320,7 +2518,23 @@ void WindowStreamer::drag_place(const Place& p) {
         if (it == wins_.end() || resize_window_) return;
         g = it->second;
         sw = screen_w_; sh = screen_h_;
-        if (auto o = pid_offset_.find(g.pid); o != pid_offset_.end()) off = o->second;
+        off = offset_of(g);
+    }
+    // In front first: an edge that another Mac window covers can't be taken hold of, and the window
+    // kept its old size in a Windows window of the new one.
+    for (int i = 0; i < 40; ++i) {
+        bool behind = false;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            const auto it = wins_.find(p.wid);
+            if (it == wins_.end()) return;
+            g = it->second;
+            for (const auto& [wid, w] : wins_)
+                behind = behind || (wid != kMenuBarWid && w.layer == 0 && w.pid != g.pid && w.z > g.z && w.x < g.x + g.w && g.x < w.x + w.w && w.y < g.y + g.h && g.y < w.y + w.h);
+        }
+        if (!behind) break;
+        if (i % 12 == 0) focus_guest_window(g);
+        Sleep(50);
     }
     const int hx = p.has_host ? p.host_x : g.x + off.first;
     const int hy = p.has_host ? p.host_y : g.y + off.second;
@@ -2377,7 +2591,7 @@ void WindowStreamer::drag_place(const Place& p) {
     {
         // The Windows window keeps its origin while the Mac window changes under it.
         std::lock_guard<std::mutex> lk(mu_);
-        pid_offset_[g.pid] = {hx - p.x, hy - p.y};
+        set_offset(g, hx - p.x, hy - p.y);
     }
     const int tr = std::min(p.x + p.w, sw), tb = std::min(p.y + p.h, sh);
     // A point of the edge no other window covers (a press there would go to that window),
@@ -2398,6 +2612,30 @@ void WindowStreamer::drag_place(const Place& p) {
             }
         return std::nullopt;
     };
+    // Its right or bottom edge is past the screen, where the pointer can't go: made smaller by the
+    // left and top edges instead, then moved back in by its title bar.
+    if (g.x + g.w > sw || g.y + g.h > sh) {
+        if (const int x = g.x + g.w - p.w; x > g.x && x < sw)
+            if (auto y = free_on_edge(g.x, -1, g.y, std::min(g.y + g.h, sh))) {
+                edge_drag(g.x, *y, x, *y);
+                wait_for([&](const GuestWin& c) { return std::abs(c.x - x) <= 2; });
+            }
+        if (const int y = g.y + g.h - p.h; y > g.y && y < sh)
+            if (auto x = free_on_edge(-1, g.y, g.x, std::min(g.x + g.w, sw))) {
+                edge_drag(*x, g.y, *x, y);
+                wait_for([&](const GuestWin& c) { return std::abs(c.y - y) <= 2; });
+            }
+        std::vector<FocusBounds> all;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            for (const auto& [wid, w] : wins_) if (wid != kMenuBarWid) all.push_back({w.x, w.y, w.w, w.h, w.z});
+        }
+        if (const auto at = visible_title_point({g.x, g.y, g.w, g.h, g.z}, all, sw, sh)) {
+            const int dx = p.x - g.x, dy = p.y - g.y;
+            edge_drag(at->first, at->second, std::clamp(at->first + dx, 0, sw - 1), std::clamp(at->second + dy, 0, sh - 1));
+            wait_for([&](const GuestWin& c) { return std::abs(c.x - p.x) <= 2 && std::abs(c.y - p.y) <= 2; });
+        }
+    }
     // Edges that grow the window first, then those that shrink it: the app's minimum size is
     // never hit on the way, and the target lies on the screen.
     for (int pass = 0; pass < 2; ++pass) {
@@ -2433,7 +2671,7 @@ void WindowStreamer::drag_place(const Place& p) {
     if (it == wins_.end()) return;
     // Wherever macOS let it go (minimum sizes, the screen's edge): the Windows window keeps its
     // origin and takes the size the app really has.
-    pid_offset_[it->second.pid] = {hx - it->second.x, hy - it->second.y};
+    set_offset(it->second, hx - it->second.x, hy - it->second.y);
     it->second.last_hash = 0;
     sync_host_window(it->second);
 }

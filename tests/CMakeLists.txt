@@ -56,3 +56,24 @@ add_test(NAME wsm_desktop_mode_tests COMMAND wsm_desktop_mode_tests)
 add_executable(wsm_host_timezone_tests wsm_host_timezone_tests.cpp)
 target_include_directories(wsm_host_timezone_tests PRIVATE ../src/wsm-runtime/include)
 add_test(NAME wsm_host_timezone_tests COMMAND wsm_host_timezone_tests)
+
+add_executable(wsm_share_server_tests wsm_share_server_tests.cpp)
+target_link_libraries(wsm_share_server_tests PRIVATE wsm-appman)
+add_test(NAME wsm_share_server_tests COMMAND wsm_share_server_tests)
+
+add_executable(wsm_uvc_device_tests wsm_uvc_device_tests.cpp)
+target_include_directories(wsm_uvc_device_tests PRIVATE ../src/wsm-usb/include)
+add_test(NAME wsm_uvc_device_tests COMMAND wsm_uvc_device_tests)
+
+add_executable(wsm_usb_bridge_tests wsm_usb_bridge_tests.cpp)
+target_link_libraries(wsm_usb_bridge_tests PRIVATE wsm-appman)
+add_test(NAME wsm_usb_bridge_tests COMMAND wsm_usb_bridge_tests)
+
+add_executable(wsm_api_access_tests wsm_api_access_tests.cpp)
+target_include_directories(wsm_api_access_tests PRIVATE ../src/wsm-runtime/include)
+add_test(NAME wsm_api_access_tests COMMAND wsm_api_access_tests)
+
+add_executable(wsm_download_accelerator_tests wsm_download_accelerator_tests.cpp ../src/wsm-runtime/src/download_accelerator.cpp)
+target_include_directories(wsm_download_accelerator_tests PRIVATE ../src/wsm-runtime/include)
+target_link_libraries(wsm_download_accelerator_tests PRIVATE ws2_32)
+add_test(NAME wsm_download_accelerator_tests COMMAND wsm_download_accelerator_tests)

@@ -280,6 +280,23 @@ bool WasapiAudioBridge::write_float_pcm(const float* interleaved_samples, uint32
     return true;
 }
 
+std::string default_output_name() {
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    std::string name;
+    {
+        ComPtr<IMMDeviceEnumerator> all; ComPtr<IMMDevice> device; ComPtr<IPropertyStore> props;
+        if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&all))) &&
+            SUCCEEDED(all->GetDefaultAudioEndpoint(eRender, eConsole, &device)) && SUCCEEDED(device->OpenPropertyStore(STGM_READ, &props))) {
+            PROPVARIANT pv;
+            PropVariantInit(&pv);
+            if (SUCCEEDED(props->GetValue(PKEY_Device_FriendlyName, &pv)) && pv.vt == VT_LPWSTR) name = wide_to_utf8(pv.pwszVal);
+            PropVariantClear(&pv);
+        }
+    }
+    if (SUCCEEDED(com)) CoUninitialize();
+    return name;
+}
+
 std::string WasapiAudioBridge::device_name() const { return impl_->device_name; }
 bool WasapiAudioBridge::is_initialized() const noexcept { return impl_->initialized; }
 

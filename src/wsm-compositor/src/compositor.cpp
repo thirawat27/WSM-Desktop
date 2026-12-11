@@ -73,6 +73,7 @@ struct WindowEntry {
     bool applying = false;       // SetWindowPos from the runtime's own geometry (not a Windows resize)
     bool suppress_escape_release = false;
     bool menu = false;
+    uint64_t owner_id = 0;       // the window it belongs to (a Windows owner: no taskbar button, hides with it)
     RECT restored_rect{};
     LONG_PTR restored_style = 0;
     uint64_t frames_presented = 0;
@@ -793,7 +794,13 @@ struct RootlessCompositor::Impl {
             entry->menu = menu;
             DWORD style = popup ? (WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX) : WS_OVERLAPPEDWINDOW;
             DWORD ex_style = WS_EX_NOREDIRECTIONBITMAP;
-            if (menu) ex_style |= WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
+            HWND owner = nullptr;
+            if (const auto o = windows.find(desc.parent_window_id); menu && desc.parent_window_id && o != windows.end()) {
+                owner = o->second->hwnd;
+                entry->owner_id = desc.parent_window_id;
+            }
+            // Over its owner, not over everything: a bubble that stays open would cover other programs.
+            if (menu) ex_style |= WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | (owner ? 0 : WS_EX_TOPMOST);
             else if (popup) ex_style |= WS_EX_APPWINDOW;
 
             const auto display = display_rect(*entry);
@@ -804,7 +811,7 @@ struct RootlessCompositor::Impl {
             HWND hwnd = CreateWindowExW(
                 ex_style, L"WsmRootlessWindowClass", wtitle.c_str(), style,
                 display.left, display.top, w, h,
-                nullptr, nullptr, GetModuleHandleW(nullptr), nullptr
+                owner, nullptr, GetModuleHandleW(nullptr), nullptr
             );
             if (!hwnd) return;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
@@ -822,7 +829,7 @@ struct RootlessCompositor::Impl {
 
             hwnd_to_id[hwnd] = desc.window_id;
             if (entry->visible) {
-                ShowWindow(hwnd, menu ? SW_SHOWNOACTIVATE : SW_SHOW);
+                if (!owner || !IsIconic(owner)) ShowWindow(hwnd, menu ? SW_SHOWNOACTIVATE : SW_SHOW);
                 if (!menu) SetForegroundWindow(hwnd);
             }
             windows[desc.window_id] = std::move(entry);
@@ -851,7 +858,7 @@ struct RootlessCompositor::Impl {
             if (!entry.in_move) entry.anchor_right = false;   // an edge drag has settled
             layout(entry);
             if (!entry.visible) ShowWindow(entry.hwnd, SW_HIDE);
-            else if (!IsWindowVisible(entry.hwnd)) ShowWindow(entry.hwnd, SW_SHOWNOACTIVATE);
+            else if (const HWND o = GetWindow(entry.hwnd, GW_OWNER); !IsWindowVisible(entry.hwnd) && (!o || !IsIconic(o))) ShowWindow(entry.hwnd, SW_SHOWNOACTIVATE);
         }
     }
 
@@ -860,6 +867,9 @@ struct RootlessCompositor::Impl {
         auto it = windows.find(wid);
         if (it == windows.end()) return;
         HWND hwnd = it->second->hwnd;
+        // Windows would destroy what it owns with it; those go when macOS closes them.
+        for (auto& [id, e] : windows)
+            if (e->owner_id == wid && e->hwnd) { SetWindowLongPtrW(e->hwnd, GWLP_HWNDPARENT, 0); e->owner_id = 0; ShowWindow(e->hwnd, SW_HIDE); }
         hwnd_to_id.erase(hwnd);
         if (hwnd) DestroyWindow(hwnd);
         windows.erase(it);

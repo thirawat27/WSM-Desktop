@@ -1,3 +1,4 @@
+#include "wsm/download_accelerator.hpp"
 #include "wsm/child_processes.hpp"
 #include "wsm/provisioner.hpp"
 #include "wsm/host_probe.hpp"
@@ -542,8 +543,19 @@ bool Provisioner::step_create_runtime() {
     SYSTEM_INFO si{}; GetSystemInfo(&si);
     const int setup_cpus = si.dwNumberOfProcessors >= 16 ? 8 : si.dwNumberOfProcessors >= 12 ? 6 : 4;
     const int ssh_port = pick_free_ssh_port(kDefaultSshPort);
+    // The tool downloads with one connection; through this, with eight where that is faster. A proxy
+    // the user has set is left alone.
+    std::unique_ptr<DownloadAccelerator> faster;
+    wchar_t proxy[8]{};
+    bool own_proxy = false;
+    for (const wchar_t* name : {L"ALL_PROXY", L"HTTPS_PROXY", L"HTTP_PROXY"}) own_proxy = own_proxy || GetEnvironmentVariableW(name, proxy, 8) != 0;
+    if (!p.reuse_installer && !own_proxy) {
+        faster = std::make_unique<DownloadAccelerator>();
+        if (!faster->address().empty()) SetEnvironmentVariableA("ALL_PROXY", faster->address().c_str());
+    }
     int rc = reims("create wsm-default" + source + " --memory " + memory_arg + " --cpus " + std::to_string(setup_cpus) +
                    " --ssh-port " + std::to_string(ssh_port > 0 ? ssh_port : kDefaultSshPort) + " --network false --audio false", &create_output);
+    if (faster) { SetEnvironmentVariableA("ALL_PROXY", nullptr); faster.reset(); }
     if (rc != 0) {
         if (create_output.find("a VM named wsm-default already exists") != std::string::npos)
             fail("A WSM runtime with this name is already registered elsewhere. Save a diagnostic report so the existing runtime can be located safely.");

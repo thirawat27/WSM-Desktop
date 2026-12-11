@@ -17,6 +17,7 @@
 #include "wsm/runtime_desktop.hpp"
 #include "wsm/window_pixels.hpp"
 #include "wsm/input_batches.hpp"
+#include "wsm/window_tree.hpp"
 #include "wsm/window_focus.hpp"
 #include "wsm/updater.hpp"
 #include "wsm/ssh_port.hpp"
@@ -54,6 +55,22 @@ int main() {
     CHECK(guest_point_covered(200,108,0,{{100,100,500,400,1}}));
     CHECK((visible_title_point(focus_target, {}, 1920,1080) == std::pair<int,int>{350,108}));
     CHECK(!visible_title_point(focus_target, {{0,0,1920,1080,1}},1920,1080));
+    // A window's picture: not before macOS drew it, not once it closes, not while the order changes.
+    const auto own = [](bool shown, bool missing, bool covered, int64_t seen, int64_t order, int64_t raise) {
+        return picture_is_its_own({true, shown, missing, covered, seen, order, raise});
+    };
+    CHECK(!own(false, false, false, 50, 50, 9999) && own(false, false, false, 200, 200, 9999));
+    CHECK(!own(true, true, false, 9999, 9999, 9999));
+    CHECK(!own(true, false, true, 9999, 100, 9999) && own(true, false, true, 9999, 300, 9999));
+    CHECK(own(true, false, false, 9999, 100, 9999));      // the window in front stays live
+    CHECK(!own(true, false, false, 9999, 9999, 100) && own(true, false, false, 9999, 9999, 300));
+    // A 1920x1200 monitor at 125%, work area 1920x1140: Chrome as wide as the Mac screen didn't fit.
+    const auto fits = largest_window(1920,1080,30, 1920,1140, 1.25f);
+    CHECK((fits == std::pair<int,int>{1536,912}));
+    CHECK(too_large({0,30,1920,960,0}, 1920, fits) && !too_large({0,30,1536,912,0}, 1920, fits));
+    CHECK(!too_large({900,600,1200,900,0}, 1920, fits));         // only partly outside the Mac screen
+    CHECK(!too_large({0,0,1920,1080,0}, 1920, fits));            // full screen
+    CHECK((largest_window(1920,1080,30, 3840,2100, 1.0f) == std::pair<int,int>{1920,1050}));
     const auto exposed = visible_title_point(focus_target, {{300,100,200,400,1}},1920,1080);
     CHECK(exposed && !guest_point_covered(exposed->first, exposed->second,0,{{300,100,200,400,1}}));
     CHECK(gui_open_command("com.apple.Safari").find("asuser") != std::string::npos);
@@ -457,6 +474,48 @@ int main() {
     AppBundleInfo found; CHECK(reopened.find(app.id, found));
     CHECK(found.name == app.name && found.bundle_path == app.bundle_path);
 
+    {
+        // Which Mac windows are windows of their own on Windows. The numbers are macOS' own answers
+        // for Chrome (its status line and "Restore pages?"), Maps and Calculator.
+        using wsm::runtime::TreeWindow; using wsm::runtime::owner_window; using wsm::runtime::inside_window;
+        std::map<uint32_t, TreeWindow> all;
+        auto add = [&](uint32_t wid, uint32_t pid, uint32_t parent, int layer, int x, int y, int w, int h) {
+            const int z = static_cast<int>(all.size());
+            all[wid] = {wid, pid, parent, layer, x, y, w, h, z};
+        };
+        add(142, 1, 0, 0, 0, 30, 1536, 912);      // Chrome
+        add(152, 1, 142, 0, -1, 921, 259, 22);    // its status line
+        add(153, 1, 142, 0, 1210, 110, 320, 144); // "Restore pages?"
+        add(154, 1, 153, 101, 1500, 200, 200, 90);// a menu of that bubble, past the window's edge
+        add(127, 2, 0, 0, 447, 56, 1024, 768);    // Maps
+        add(122, 3, 0, 0, 510, 539, 230, 408);    // Calculator
+        auto owner = [&](uint32_t wid) { return owner_window(all[wid], all); };
+        CHECK(owner(142) == 0 && owner(127) == 0 && owner(122) == 0);
+        CHECK(owner(152) == 142 && inside_window(all[152], all[142]));
+        CHECK(owner(153) == 142 && inside_window(all[153], all[142]));
+        CHECK(owner(154) == 142 && !inside_window(all[154], all[142]));
+        // A second window of the app, smaller and inside the first one, but further down: its own.
+        add(160, 1, 0, 0, 200, 300, 500, 400);
+        CHECK(owner(160) == 0);
+        // A list under the address bar that macOS names no parent for (#162).
+        add(161, 1, 0, 0, 300, 90, 600, 300);
+        CHECK(owner(161) == 142);
+        // A menu without a parent: of the app's window in front, never of another app's.
+        add(162, 1, 0, 101, 220, 320, 180, 200);
+        CHECK(owner(162) == 142);
+        all.erase(161);
+        CHECK(owner(162) == 160);
+        add(163, 9, 0, 101, 220, 320, 180, 200);
+        CHECK(owner(163) == 0);
+        // A parent that is gone, of another app, or going round in circles.
+        add(170, 1, 999, 0, 10, 700, 800, 200); add(171, 1, 127, 0, 10, 700, 800, 200);
+        add(172, 1, 173, 0, 10, 700, 800, 200); add(173, 1, 172, 0, 10, 700, 800, 200);
+        CHECK(owner(170) == 0 && owner(171) == 0);
+        owner(172);
+        using wsm::runtime::waits_for_parent;
+        CHECK(waits_for_parent(all[170], all, 100) && !waits_for_parent(all[170], all, 3000));
+        CHECK(!waits_for_parent(all[153], all, 100) && !waits_for_parent(all[142], all, 100));
+    }
     const fs::path password_file = root / "runtime" / "config" / "guest" / "password";
     const fs::path pending_file = root / "runtime" / "config" / "guest" / "password.pending";
     { std::ofstream f(password_file); f << "original123"; }

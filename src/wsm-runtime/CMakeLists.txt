@@ -9,11 +9,13 @@ add_library(wsm-appman STATIC
     src/runtime_storage.cpp
     src/app_installer.cpp
     src/webdav_server.cpp
+    src/download_accelerator.cpp
     src/updater.cpp
     src/macos27_build.cpp
 )
 target_include_directories(wsm-appman PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${PROJECT_SOURCE_DIR}/src/wsm-usb/include"
 )
 target_link_libraries(wsm-appman PUBLIC
     wsm-core
@@ -26,6 +28,10 @@ target_link_libraries(wsm-appman PUBLIC
     psapi
     winhttp
     bcrypt
+    cfgmgr32
+    mf
+    mfplat
+    mfuuid
 )
 
 add_executable(wsm src/wsm_cli.cpp)

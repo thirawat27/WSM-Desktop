@@ -18,6 +18,7 @@ add_subdirectory(src/wsm-proto)
 add_subdirectory(src/wsm-core)
 add_subdirectory(src/wsm-compositor)
 add_subdirectory(src/wsm-services)
+add_subdirectory(src/wsm-usb)
 add_subdirectory(src/wsm-runtime)
 
 enable_testing()

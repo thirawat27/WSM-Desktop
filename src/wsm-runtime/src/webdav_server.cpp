@@ -5,6 +5,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cwctype>
 #include <cstdlib>
@@ -111,6 +112,9 @@ bool is_mac_litter(const std::string& name) {
            name == ".Spotlight-V100" || name == ".Trashes" || name == ".fseventsd" || name == ".hidden";
 }
 
+// Files WSM is still receiving; never shown to macOS.
+constexpr const wchar_t* kPartPrefix = L"~wsm-";
+
 // Windows files nobody can open, or that only confuse a Mac app.
 bool is_windows_system(const std::wstring& name) {
     static const wchar_t* skip[] = {L"$recycle.bin", L"system volume information", L"pagefile.sys", L"hiberfil.sys",
@@ -119,8 +123,112 @@ bool is_windows_system(const std::wstring& name) {
     std::wstring l = name;
     for (auto& c : l) c = static_cast<wchar_t>(std::towlower(c));
     for (auto* s : skip) if (l == s) return true;
-    return false;
+    return l.rfind(kPartPrefix, 0) == 0;
 }
+
+// ---------------------------------------------------------------- safe file changes
+
+bool same_file(const fs::path& a, const fs::path& b) {
+    std::error_code ec;
+    return fs::equivalent(a, b, ec) && !ec;
+}
+
+bool inside(const fs::path& child, const fs::path& parent) {
+    std::wstring c = child.wstring(), p = parent.wstring();
+    for (auto& x : c) x = static_cast<wchar_t>(std::towlower(x));
+    for (auto& x : p) x = static_cast<wchar_t>(std::towlower(x));
+    return c.size() > p.size() && c.compare(0, p.size(), p) == 0 && c[p.size()] == L'\\';
+}
+
+fs::path part_name(const fs::path& target) {
+    static std::atomic<uint32_t> n{0};
+    wchar_t b[64];
+    swprintf(b, 64, L"%ls%08lx-%lx-%x.tmp", kPartPrefix, GetTickCount(), GetCurrentProcessId(), n.fetch_add(1));
+    return target.parent_path() / b;
+}
+
+// Moves a file or folder, to another drive too. Never leaves neither copy.
+bool move_path(const fs::path& from, const fs::path& to) {
+    if (MoveFileExW(from.c_str(), to.c_str(), 0)) return true;
+    if (GetLastError() != ERROR_NOT_SAME_DEVICE) return false;
+    std::error_code ec;
+    if (!fs::is_directory(from, ec)) return MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_COPY_ALLOWED) != 0;
+    fs::copy(from, to, fs::copy_options::recursive, ec);
+    std::error_code ignored;
+    if (ec) { fs::remove_all(to, ignored); return false; }
+    fs::remove_all(from, ignored);
+    return true;
+}
+
+// MOVE or COPY onto a name that may be taken. What was there is set aside first and put back when
+// the operation fails (a file open in a Windows program, a full disk): it used to be deleted first.
+bool place_path(const fs::path& from, const fs::path& to, bool move, bool taken) {
+    std::error_code ec;
+    fs::path aside;
+    if (taken) {
+        aside = part_name(to);
+        if (!MoveFileExW(to.c_str(), aside.c_str(), 0)) return false;
+    }
+    bool ok;
+    if (move) ok = move_path(from, to);
+    else { fs::copy(from, to, fs::copy_options::recursive, ec); ok = !ec; }
+    std::error_code ignored;
+    if (!ok) {
+        if (!move) fs::remove_all(to, ignored);
+        if (taken) MoveFileExW(aside.c_str(), to.c_str(), 0);
+        return false;
+    }
+    if (taken) fs::remove_all(aside, ignored);
+    return true;
+}
+
+// A file sent by macOS goes next to its target and takes its place only once all of it has arrived.
+// Writing into the target itself lost the old version when macOS was paused, shut down or
+// disconnected half-way.
+class SafeWrite {
+public:
+    explicit SafeWrite(const fs::path& target) : target_(target) {
+        std::error_code ec;
+        if (fs::is_symlink(target_, ec)) { const auto real = fs::canonical(target_, ec); if (!ec) target_ = real; }
+        existed_ = fs::exists(target_, ec);
+        part_ = part_name(target_);
+        out_.open(part_, std::ios::binary | std::ios::trunc);
+        if (!out_) {   // a folder that allows changing its files but not adding any
+            part_.clear();
+            out_.clear();
+            out_.open(target_, std::ios::binary | std::ios::trunc);
+        }
+    }
+    ~SafeWrite() { out_.close(); std::error_code ec; if (!part_.empty()) fs::remove(part_, ec); }
+    SafeWrite(const SafeWrite&) = delete;
+    SafeWrite& operator=(const SafeWrite&) = delete;
+
+    bool write(const char* p, size_t n) { out_.write(p, static_cast<std::streamsize>(n)); return true; }   // errors show in commit()
+    bool commit() {
+        out_.close();
+        if (!out_) return false;
+        if (part_.empty()) return true;
+        // ReplaceFile keeps the old file's permissions, attributes and creation date.
+        const bool placed = existed_
+            ? ReplaceFileW(target_.c_str(), part_.c_str(), nullptr, REPLACEFILE_IGNORE_MERGE_ERRORS | REPLACEFILE_IGNORE_ACL_ERRORS, nullptr, nullptr) != 0
+            : MoveFileExW(part_.c_str(), target_.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+        if (placed) { part_.clear(); return true; }
+        // Open in a Windows program that lets others write, but not replace it: write into it.
+        std::ifstream in(part_, std::ios::binary);
+        std::ofstream over(target_, std::ios::binary | std::ios::in);
+        if (!in || !over) return false;
+        over.close();
+        over.open(target_, std::ios::binary | std::ios::trunc);
+        if (in.peek() != std::ifstream::traits_type::eof()) over << in.rdbuf();
+        over.close();
+        return static_cast<bool>(over);
+    }
+
+private:
+    fs::path target_, part_;
+    std::ofstream out_;
+    bool existed_ = false;
+};
 
 // ---------------------------------------------------------------- socket helpers
 
@@ -381,6 +489,9 @@ void WebDavServer::serve(uintptr_t sock) {
         auto collect = [&](const char* p, size_t n) { if (small_body.size() < (1 << 20)) small_body.append(p, n); return true; };
         auto drain = [&] { return chunked ? c.read_chunked(collect) : c.read_body(clen, collect); };
 
+        // curl and others hold a large body back until they are told to go on.
+        if (lower(r.header("expect")) == "100-continue" && !send_all(s, "HTTP/1.1 100 Continue\r\n\r\n")) break;
+
         std::string path = r.path;
         size_t q = path.find('?');
         if (q != std::string::npos) path.erase(q);
@@ -520,6 +631,10 @@ void WebDavServer::serve(uintptr_t sock) {
                         if (a.empty()) { uint64_t n = std::strtoull(b.c_str(), nullptr, 10); from = n >= size ? 0 : size - n; }
                         else { from = std::strtoull(a.c_str(), nullptr, 10); if (!b.empty()) to_ = std::min<uint64_t>(std::strtoull(b.c_str(), nullptr, 10), size - 1); }
                         ranged = from <= to_ && from < size;
+                        if (from >= size) {
+                            if (!send_all(s, response(416, "Range Not Satisfiable", {}, {}, "Content-Range: bytes */" + std::to_string(size) + "\r\n")) || close_after) break;
+                            continue;
+                        }
                     }
                 }
                 uint64_t len = size ? (to_ - from + 1) : 0;
@@ -559,13 +674,11 @@ void WebDavServer::serve(uintptr_t sock) {
                 drain(); out = response(409, "Conflict");
             } else {
                 const bool existed = exists;
-                std::ofstream f(t.path, std::ios::binary | std::ios::trunc);
-                auto write = [&](const char* p, size_t n) { f.write(p, static_cast<std::streamsize>(n)); return true; };
-                bool got = chunked ? c.read_chunked(write) : c.read_body(clen, write);
-                bool wrote = static_cast<bool>(f);
-                f.close();
-                if (!got) break;
-                out = !wrote ? response(403, "Forbidden") : existed ? response(204, "No Content") : response(201, "Created");
+                SafeWrite f(t.path);
+                auto write = [&](const char* p, size_t n) { return f.write(p, n); };
+                const bool got = chunked ? c.read_chunked(write) : c.read_body(clen, write);
+                if (!got) break;   // cut off: the file on Windows stays as it was
+                out = !f.commit() ? response(403, "Forbidden") : existed ? response(204, "No Content") : response(201, "Created");
             }
         } else if (r.method == "DELETE") {
             drain();
@@ -590,15 +703,19 @@ void WebDavServer::serve(uintptr_t sock) {
             } else if (!exists) {
                 out = response(404, "Not Found");
             } else {
-                bool dest_existed = fs::exists(d.path, ec);
-                if (dest_existed && !overwrite) {
+                const bool dest_existed = fs::exists(d.path, ec);
+                const bool move = r.method == "MOVE";
+                if (dest_existed && same_file(t.path, d.path)) {
+                    // "report.txt" -> "Report.txt" is one file on Windows: rename it, never clear the way.
+                    out = !move ? response(403, "Forbidden")
+                        : MoveFileExW(t.path.c_str(), d.path.c_str(), 0) ? response(204, "No Content") : response(409, "Conflict");
+                } else if (inside(d.path, t.path) || inside(t.path, d.path)) {
+                    out = response(403, "Forbidden");   // a folder into itself, or over the folder it is in
+                } else if (dest_existed && !overwrite) {
                     out = response(412, "Precondition Failed");
                 } else {
-                    if (dest_existed) fs::remove_all(d.path, ec);
-                    ec.clear();
-                    if (r.method == "MOVE") fs::rename(t.path, d.path, ec);
-                    else fs::copy(t.path, d.path, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
-                    out = ec ? response(409, "Conflict") : dest_existed ? response(204, "No Content") : response(201, "Created");
+                    out = !place_path(t.path, d.path, move, dest_existed) ? response(409, "Conflict")
+                        : dest_existed ? response(204, "No Content") : response(201, "Created");
                 }
             }
         } else if (r.method == "PROPPATCH") {

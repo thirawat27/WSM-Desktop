@@ -1,3 +1,4 @@
+#include "wsm/usb_passthrough.hpp"
 #include "wsm/child_processes.hpp"
 #include "wsm/runtime_host.hpp"
 #include "wsm/qmp_unix.hpp"
@@ -157,6 +158,15 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
     }
     apply_profile();
     ensure_free_ssh_port();
+    {
+        // The cameras of Windows in macOS (src/wsm-usb). macOS starts without them too.
+        wchar_t self[MAX_PATH * 2]{};
+        GetModuleFileNameW(nullptr, self, MAX_PATH * 2);
+        const std::string ours = (fs::path(self).parent_path() / "wsm-usb.dll").string();
+        std::string why;
+        if (fs::exists(ours) && !install_usb_layer(root_, ours, why))
+            std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app) << "Cameras are unavailable in macOS: " << why << "\n";
+    }
     std::string out;
     if (reims("start " + vm_, &out) != 0) {
         // A GPU below reims-vgpu's floor makes QEMU exit at once (Intel Iris Xe, #193): start

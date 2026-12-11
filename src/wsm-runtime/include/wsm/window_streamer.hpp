@@ -11,6 +11,8 @@
 //     as normal HID input. Windows Ctrl is sent as Command, so Ctrl+C/V/S work as expected.
 // Limits (honest): frame rate is bounded by screendump (~5-10 fps); windows that overlap
 // inside the runtime show whatever is on top there; the macOS menu bar is not mirrored yet.
+#include "wsm/window_tree.hpp"
+#include "wsm/guest_network.hpp"
 #include "wsm/compositor.hpp"
 #include "wsm/protocol.hpp"
 
@@ -61,6 +63,9 @@ public:
     // Runs a short command over the persistent shell session (fast path). Returns exit code.
     int quick(const std::string& command, std::string* out = nullptr, uint32_t timeout_ms = 15000,
               bool counts_as_activity = true);
+    // Settings > Network: how macOS's network does, and putting it right.
+    GuestNetwork check_network();
+    void repair_network();
     // Copies a file into / out of the runtime user's home (remote paths relative to $HOME).
     bool copy_to_guest(const std::string& local, const std::string& remote_rel) const;
     bool copy_from_guest(const std::string& remote, const std::string& local) const;
@@ -111,19 +116,28 @@ private:
         std::string owner, bundle;
         uint64_t last_hash = 0;
         int64_t changed_ms = 0;   // last geometry change in the runtime
+        int64_t seen_ms = 0;      // first in the window list
         int z = 0;                // stacking order in the runtime (higher = in front)
         int min_x = 49, min_y = 26;   // macOS minimize ("yellow") button centre, client px
         int zoom_x = 72, zoom_y = 26; // zoom ("green") button centre
         bool created = false;
         int missing = 0;
         bool menubar_child = false;   // a menu opened from WSM's menu bar: placed under it
-        bool toolbar_popup = false;   // a list or popover hanging from a window's toolbar (shown as a menu)
+        uint32_t parent = 0;          // the window it belongs to, as macOS reports it
+        bool had_parent = false;      // macOS reported one at some time
+        uint32_t owner_wid = 0;       // the same, resolved (window_tree.hpp); 0: a window of its own
+        bool hosted = false;          // has a Windows window; not when its owner's picture shows it
         int covered_rects = -1;   // diagnostics: rects masked in its last rendered frame          // consecutive window lists without it (activation blips)
     };
 
     void watch_loop();
     void setup_assistant_loop();
     void capture_loop();
+    struct PixelArea { int x, y, w, h; };
+    static PixelArea area_of(const GuestWin& g, double sx, double sy, int fw, int fh);
+    bool holds_picture(const GuestWin& g, const std::vector<GuestWin>& list, bool shown, bool user_resizing);
+    struct Rc { int x0, y0, x1, y1; };
+    static std::vector<Rc> covering(const GuestWin& g, const std::vector<GuestWin>& list, double sx, double sy, int px, int py, int pw, int ph);
     void menubar_loop();
     // Screendumps on their own thread while the user interacts: the next frame is captured
     // while the current one is cropped and presented (was strictly one after the other:
@@ -140,7 +154,7 @@ private:
     // app window while the pointer is over the strip just above it. It is a window like the
     // others, cut from the runtime's own menu bar, so clicks open the real macOS menus.
     static constexpr uint32_t kMenuBarWid = 0xFFFFFF01u;
-    // The layer a toolbar popup takes (GuestWin::toolbar_popup): macOS's pop-up menu layer, so every
+    // The layer a window with an owner takes (GuestWin::owner_wid): macOS's pop-up menu layer, so every
     // !app_layer() path treats it as one.
     static constexpr int kPopupLayer = 101;
     std::atomic<uint64_t> focused_host_id_{0};   // the app window Windows has focused
@@ -152,7 +166,9 @@ private:
     // 900 tall, on a 984-point screen: cut off). Each is moved up inside the runtime once, by
     // dragging its title bar there; its Windows window stays where it is.
     std::set<uint32_t> fitted_;   // (mu_)
+    std::set<uint32_t> sized_;    // looked at once for a size that fits the monitor (mu_)
     void fit_offscreen_windows();
+    void fit_to_monitor(uint32_t wid, int screen_w, int screen_h, int menubar);
     // Setup Assistant (MiniBuddy after an update) showing a screen WSM doesn't click through by
     // itself: its window and the app windows are shown instead of hidden, so the user can answer.
     std::atomic<bool> setup_unhandled_{false};
@@ -208,7 +224,13 @@ private:
     mutable std::mutex mu_;
     std::map<uint32_t, GuestWin> wins_;
     std::map<std::string, int64_t> pending_launches_;
-    std::map<uint32_t, std::pair<int, int>> pid_offset_;  // host = runtime + offset
+    // Where a window is on Windows: host = runtime + offset. Each has its own; the app's last one is
+    // where its next window opens. (mu_)
+    std::map<uint32_t, std::pair<int, int>> win_offset_, pid_offset_;
+    bool over_own_popup(const GuestWin& g, int x, int y) const;   // takes mu_
+    std::pair<int, int> offset_of(const GuestWin& g) const;
+    void set_offset(const GuestWin& g, int x, int y);     // and moves what belongs to it along
+    static std::map<uint32_t, TreeWindow> tree_of(const std::map<uint32_t, GuestWin>& wins);
     uint64_t resize_window_ = 0;                          // edge drag in progress (mu_)
     int64_t resize_end_ms_ = 0;                           // last edge drag ended (mu_)
     // Windows sized the window itself (Snap, Maximize, the window menu; #154) or it went into
@@ -250,6 +272,10 @@ private:
     void release_held_input(bool all, const std::string& except_key = {}, int except_button = -1);
     std::atomic<bool> kick_watch_{false};
     std::atomic<int64_t> stack_changed_ms_{0};   // last change of which windows are where in the stack
+    std::atomic<int64_t> order_changed_ms_{0};   // last change of the order of app windows alone
+    std::atomic<int64_t> raised_ms_{0};          // last time a covered window was brought forward,
+    std::atomic<uint32_t> raised_wid_{0};        // and which one
+    std::string order_sig_;                       // (guarded by mu_)
     std::string stack_sig_;                       // (guarded by mu_)
     std::string trim_report_;   // last output of the runtime profile script
     // Once, after setup: macOS is up and answering, so the installer is no longer needed.
