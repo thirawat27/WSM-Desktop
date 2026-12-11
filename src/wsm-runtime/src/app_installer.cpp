@@ -287,7 +287,9 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
         local = fs::path(staged).string();
         remote_name = safe_remote_name(display_name);
     }
-    bool copied = streamer_.copy_to_guest(local, inbox + "/" + remote_name);
+    const std::wstring fetch_from = tmp_pack.empty() ? source.wstring() : widen(tmp_pack, CP_UTF8);
+    bool copied = streamer_.fetch_to_guest(fetch_from, inbox + "/" + remote_name) ||
+                  streamer_.copy_to_guest(local, inbox + "/" + remote_name);
     if (!tmp_pack.empty()) fs::remove(fs::path(widen(tmp_pack, CP_UTF8)), ec);
     if (!copied) { fail("The file couldn't be copied into the macOS runtime."); return; }
 

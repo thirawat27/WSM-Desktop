@@ -18,8 +18,10 @@ namespace wsm::runtime {
 namespace {
 
 constexpr const wchar_t* kHost = L"api.github.com";
-constexpr const wchar_t* kLatestPath = L"/repos/mxhm11cr/WSM/releases/latest";
-constexpr const char* kWingetId = "mxhm11cr.WSM";
+// This edition's own releases: the original project's would replace it. For the same reason its
+// winget package (mxhm11cr.WSM) is never used; set an id here once this edition has one.
+constexpr const wchar_t* kLatestPath = L"/repos/thirawat27/WSM-Desktop/releases/latest";
+constexpr const char* kWingetId = "";
 
 int64_t unix_now() {
     return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -245,6 +247,7 @@ void Updater::set_automatic(bool on) {
 }
 
 bool Updater::detect_winget() const {
+    if (!*kWingetId) return false;
     std::string out;
     const int rc = run_capture(L"winget list --id " + widen(kWingetId) + L" -e --accept-source-agreements --disable-interactivity", out, 60000);
     return rc == 0 && out.find(kWingetId) != std::string::npos;

@@ -10,8 +10,18 @@
 VERSION=10
 STAMP=/Library/WSM/trim-version
 U=$(id -u)
+# --desktop: the user works in macOS's own desktop (WSM's full desktop mode), so everything hidden
+# or switched off below for single app windows comes back. DESKTOP_VERSION: see restore_desktop.
+DESKTOP_MARK=~/Library/WSM/desktop-mode
+DESKTOP_VERSION=1
+if [[ "$1" == --desktop ]]; then
+    FULL_DESKTOP=1
+else
+    FULL_DESKTOP=0
+    rm -f $DESKTOP_MARK
+fi
 # Keep the Dock out of captured application pixels, including runtimes already trimmed.
-if [[ "$(defaults read com.apple.dock autohide 2>/dev/null)" != 1 ||
+if (( ! FULL_DESKTOP )) && [[ "$(defaults read com.apple.dock autohide 2>/dev/null)" != 1 ||
       "$(defaults read com.apple.dock autohide-delay 2>/dev/null)" != 86400 ]]; then
     defaults write com.apple.dock autohide -bool true
     defaults write com.apple.dock autohide-delay -float 86400
@@ -61,7 +71,7 @@ if [[ ! -f ~/Library/WSM/scroll-direction-set ]]; then
     /System/Library/PrivateFrameworks/SystemAdministration.framework/Resources/activateSettings -u 2>/dev/null
     mkdir -p ~/Library/WSM && touch ~/Library/WSM/scroll-direction-set
 fi
-[[ "$1" != "--force" && -f $STAMP && "$(cat $STAMP)" == "$VERSION" ]] && applied && { echo "trim: up to date (v$VERSION)"; exit 0; }
+(( ! FULL_DESKTOP )) && [[ "$1" != "--force" && -f $STAMP && "$(cat $STAMP)" == "$VERSION" ]] && applied && { echo "trim: up to date (v$VERSION)"; exit 0; }
 
 user_jobs=(
   # Siri, Apple Intelligence, suggestions, knowledge graph
@@ -111,6 +121,71 @@ system_jobs=(
   com.apple.wifip2pd com.apple.wifivelocityd com.apple.biometrickitd com.apple.inputanalyticsd com.apple.mediaanalysisd
 )
 
+# Full desktop: macOS as Apple ships it. Once per switch to this mode, so what the user changes in
+# System Settings afterwards (Dock, hot corners, widgets) stays.
+# Still off: usage analytics and crash statistics (never seen, only load), and macOS updates: an
+# update replaces the system under WSM's OpenCore and GPU drivers and can leave it unbootable.
+restore_desktop() {
+    local keep_off=(com.apple.SoftwareUpdateNotificationManager com.apple.softwareupdated com.apple.mobile.softwareupdated
+        com.apple.ap.adprivacyd com.apple.ap.promotedcontentd com.apple.metrickitd com.apple.diagnosticextensionsd
+        com.apple.spindump_agent com.apple.spindump com.apple.metadata.mds.spindump com.apple.analyticsd
+        com.apple.audioanalyticsd com.apple.ecosystemanalyticsd com.apple.wifianalyticsd com.apple.inputanalyticsd
+        com.apple.osanalytics.osanalyticshelper com.apple.systemstats.analysis com.apple.systemstats.daily
+        com.apple.systemstats.microstackshot_periodic com.apple.SiriTTSTrainingAgent com.apple.tipsd)
+    local j p on=0
+    for j in $user_jobs; do
+        (( ${keep_off[(Ie)$j]} )) && continue
+        launchctl enable gui/$U/$j 2>/dev/null; sudo -n launchctl enable user/$U/$j 2>/dev/null
+        p=/System/Library/LaunchAgents/$j.plist
+        [[ -f $p ]] && launchctl bootstrap gui/$U $p 2>/dev/null
+        on=$((on + 1))
+    done
+    for j in $system_jobs; do
+        (( ${keep_off[(Ie)$j]} )) && continue
+        sudo -n launchctl enable system/$j 2>/dev/null
+        p=/System/Library/LaunchDaemons/$j.plist
+        [[ -f $p ]] && sudo -n launchctl bootstrap system $p 2>/dev/null
+        on=$((on + 1))
+    done
+    # Spotlight searches files again. Setup leaves a marker that keeps it off whatever mdutil says.
+    # mds only looks for the marker as it starts and SIP doesn't let it be restarted, so indexing
+    # begins the next time macOS starts.
+    sudo -n rm -f /System/Volumes/Data/.metadata_never_index
+    sudo -n mdutil -i on / /System/Volumes/Data >/dev/null 2>&1
+    local k
+    for k in autohide autohide-delay autohide-time-modifier no-bouncing launchanim mineffect show-recents \
+             wvous-tl-corner wvous-tr-corner wvous-bl-corner wvous-br-corner \
+             wvous-tl-modifier wvous-tr-modifier wvous-bl-modifier wvous-br-modifier; do
+        defaults delete com.apple.dock $k 2>/dev/null
+    done
+    for k in StandardHideWidgets StageManagerHideWidgets EnableStandardClickToShowDesktop GloballyEnabled \
+             EnableTilingByEdgeDrag EnableTopTilingByEdgeDrag EnableTilingOptionAccelerator; do
+        defaults delete com.apple.WindowManager $k 2>/dev/null
+    done
+    defaults delete com.apple.finder CreateDesktop 2>/dev/null
+    for k in NSAutomaticWindowAnimationsEnabled NSWindowResizeTime NSQuitAlwaysKeepsWindows; do
+        defaults delete NSGlobalDomain $k 2>/dev/null
+    done
+    # WSM's flat backdrop gives way to macOS's own wallpaper; any other picture is the user's.
+    osascript -l JavaScript >/dev/null 2>&1 <<'JXA'
+ObjC.import('AppKit');
+var ws = $.NSWorkspace.sharedWorkspace, sc = $.NSScreen.mainScreen, cur = ws.desktopImageURLForScreen(sc);
+if (cur && !cur.isNil() && /WSM\/backdrop\.png$/.test(ObjC.unwrap(cur.path)))
+  ws.setDesktopImageURLForScreenOptionsError($.NSURL.fileURLWithPath("/System/Library/CoreServices/DefaultDesktop.heic"), sc, $(), null);
+JXA
+    # The app-window profile is gone: switching back applies it all again.
+    sudo -n rm -f $STAMP
+    killall Dock Finder WindowManager SystemUIServer ControlCenter NotificationCenter cfprefsd 2>/dev/null
+    mkdir -p ~/Library/WSM && echo $DESKTOP_VERSION > $DESKTOP_MARK
+    sync
+    echo "desktop: v$DESKTOP_VERSION restored ($on jobs on)"
+}
+if (( FULL_DESKTOP )); then
+    [[ "$(cat $DESKTOP_MARK 2>/dev/null)" == "$DESKTOP_VERSION" ]] && { echo "desktop: up to date (v$DESKTOP_VERSION)"; exit 0; }
+    restore_desktop
+    exit 0
+fi
+
 # The App Store and Apple ID: kept on (WSM offers the App Store), and switched back on for
 # runtimes trimmed before v8, which had them off.
 store_user=(com.apple.appstoreagent com.apple.appstorecomponentsd com.apple.commerce com.apple.amsaccountsd
@@ -132,6 +207,7 @@ done
 # Spotlight: stop indexing every volume (mds stays enabled for apps and UserAccountUpdater;
 # re-enable it for runtimes provisioned before this fix had mds disabled).
 sudo launchctl enable system/com.apple.mds 2>/dev/null
+sudo touch /System/Volumes/Data/.metadata_never_index 2>/dev/null   # as setup left it; --desktop removes it
 sudo mdutil -a -i off >/dev/null 2>&1
 # Ensure loginwindow never re-runs UserAccountUpdater on future boots if an earlier build killed it.
 VER=$(defaults read /System/Library/CoreServices/SystemVersion ProductVersion 2>/dev/null)

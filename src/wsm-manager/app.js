@@ -479,7 +479,7 @@ function setSettings(open) {
   $("settings").setAttribute("aria-hidden", String(!open));
   $("scrim").hidden = !open;
   requestAnimationFrame(() => $("scrim").classList.toggle("show", open));
-  if (open) { $("close-settings").focus(); refreshAutoStart(); refreshUsbDevices(); refreshResources().then(refreshDisplay); refreshGraphics(); refreshUpdate(); refreshIdleShutdown(); refreshStartMenuFolder(); refreshUiScale(); }
+  if (open) { $("close-settings").focus(); refreshAutoStart(); refreshUsbDevices(); refreshResources().then(refreshDisplay); refreshGraphics(); refreshDesktop(); refreshUpdate(); refreshIdleShutdown(); refreshStartMenuFolder(); refreshUiScale(); }
   else {
     $("runtime-password").value = ""; $("runtime-password").type = "password";
     $("show-runtime-password").textContent = "Show";
@@ -557,10 +557,55 @@ $("res-apply").onclick = async () => {
   } else toast("Saved.");
 };
 
+// ---------- Full Mac desktop ----------
+let desktopLoaded = null, desktopPoll = null;
+async function refreshDesktop() {
+  let d;
+  try { d = await api("/api/desktop"); } catch { return; }
+  if (!d || !d.mode) return;
+  const before = desktopLoaded;
+  desktopLoaded = d;
+  const usable = d.available || d.mode !== "off";
+  $("desktop-row").hidden = !usable;
+  $("open-desktop").hidden = !usable;
+  $("open-desktop").disabled = d.switching;
+  $("open-desktop").textContent = d.switching ? "Opening…" : "Mac desktop";
+  if (!before || before.mode !== d.mode || document.activeElement !== $("desktop-mode")) $("desktop-mode").value = d.mode;
+  $("desktop-apply").disabled = d.switching || $("desktop-mode").value === d.mode;
+  $("desktop-note").textContent = d.mode === "off"
+    ? "Original WSM: each Mac app opens in its own Windows window, and macOS stays in the background. The full desktop shows all of macOS, with its Dock, menu bar, Finder and Spotlight."
+    : "All of macOS is in one window, and its screen follows the window's size. macOS isn't paused when idle in this mode. Original mode puts WSM's own settings back.";
+  if (before?.switching && !d.switching) {
+    if (d.error) toast(d.error, "bad");
+    refreshResources().then(refreshDisplay);
+    refreshRuntime();
+  }
+  clearTimeout(desktopPoll);
+  if (d.switching) desktopPoll = setTimeout(refreshDesktop, 1500);
+}
+async function setDesktop(mode) {
+  if (!desktopLoaded) return;
+  if (mode !== desktopLoaded.mode && desktopLoaded.running &&
+      !confirm("Restart macOS now to change how it's shown? Open Mac apps will close.")) return;
+  let r;
+  try { r = await api("/api/desktop", { method: "POST", body: mode }); }
+  catch { r = { ok: false }; }
+  if (!r.ok) { toast(r.error || "Couldn't open the Mac desktop.", "bad"); refreshDesktop(); return; }
+  desktopLoaded.switching = true;
+  refreshDesktop();
+}
+$("desktop-mode").onchange = () => { if (desktopLoaded) $("desktop-apply").disabled = $("desktop-mode").value === desktopLoaded.mode; };
+$("desktop-apply").onclick = () => setDesktop($("desktop-mode").value);
+$("open-desktop").onclick = () => setDesktop(desktopLoaded?.mode && desktopLoaded.mode !== "off" ? desktopLoaded.mode : "window");
+refreshDesktop();
+
 // ---------- Mac screen size (#165) ----------
 const DISPLAY_SIZES = [
   ["1920x1080", "1920 × 1080 (default)"],
+  ["1920x1200", "1920 × 1200"],
   ["2560x1440", "2560 × 1440"],
+  ["2560x1600", "2560 × 1600"],
+  ["3440x1440", "3440 × 1440 — ultrawide"],
   ["3200x1800", "3200 × 1800"],
   ["3840x2160", "3840 × 2160 — sharp (Retina) on 4K screens"],
 ];
@@ -572,7 +617,10 @@ async function refreshDisplay() {
   displayLoaded = d;
   const sel = $("display-size");
   sel.replaceChildren();
-  const sizes = DISPLAY_SIZES.some(([v]) => v === d.resolution) ? DISPLAY_SIZES : [[d.resolution, d.resolution.replace("x", " × ")], ...DISPLAY_SIZES];
+  const sizes = [...DISPLAY_SIZES];
+  // This PC's own screen size, rounded as the Mac's screen needs it, and the current one.
+  const host = d.host_width ? `${d.host_width - d.host_width % 16}x${d.host_height - d.host_height % 2}` : "";
+  [host, d.resolution].forEach((v) => { if (v && !sizes.some(([s]) => s === v)) sizes.unshift([v, v.replace("x", " × ")]); });
   sizes.forEach(([v, label]) => { const o = document.createElement("option"); o.value = v; o.textContent = label; sel.appendChild(o); });
   sel.value = d.resolution;
   $("display-apply").disabled = true;

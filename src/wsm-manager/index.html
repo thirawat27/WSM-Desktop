@@ -27,6 +27,7 @@
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
           Install app
         </button>
+        <button class="btn" id="open-desktop" hidden>Mac desktop</button>
         <button class="icon-btn" id="open-settings" aria-label="Settings" title="Settings">
           <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="2.6"/><path d="M10 2.5v2M10 15.5v2M17.5 10h-2M4.5 10h-2M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4M15.3 15.3l-1.4-1.4M6.1 6.1L4.7 4.7"/></svg>
         </button>
@@ -152,6 +153,20 @@
               </div>
             </div>
             <button class="btn" id="res-apply" disabled>Apply</button>
+          </div>
+          <div class="row resources-row" id="desktop-row" hidden>
+            <div>
+              <div class="row-title">How to use macOS</div>
+              <div class="row-sub" id="desktop-note">Show each Mac app in its own Windows window, or macOS's whole desktop.</div>
+              <div class="resources-line">
+                <label>Mode <select id="desktop-mode" aria-label="How macOS is shown">
+                  <option value="off">Original: app windows</option>
+                  <option value="window">Full desktop in a window</option>
+                  <option value="fullscreen">Full desktop, full screen</option>
+                </select></label>
+              </div>
+            </div>
+            <button class="btn" id="desktop-apply" disabled>Apply</button>
           </div>
           <div class="row resources-row" id="display-row" hidden>
             <div>

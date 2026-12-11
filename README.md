@@ -1,7 +1,9 @@
 <p align="center"><img src="assets/branding/wsm-icon.png" width="128" alt="WSM icon"></p>
-<h1 align="center">WSM</h1>
+<h1 align="center">WSM-Desktop</h1>
 <p align="center"><strong>Windows Subsystem for macOS</strong><br>Like WSL — but for macOS apps.</p>
 <p align="center"><img src="assets/branding/release-badge.svg" alt="Release 0.2.7"> <img src="assets/branding/platform-badge.svg" alt="Windows x64 and Windows on ARM64"> <img src="assets/branding/runtime-badge.svg" alt="macOS Tahoe"></p>
+
+> **This is WSM-Desktop, an independent edition of [WSM by mxhm11cr](https://github.com/mxhm11cr/WSM).** It adds a full macOS desktop, like a regular virtual machine, which you can switch on and off in Settings; the original app-window mode is still there. See [what differs](docs/DESKTOP-EDITION.md). The text below is the original project's. Its download links install the original WSM, not this edition, which has no installer yet: [build it from source](#building-from-source).
 
 WSM brings macOS applications to your Windows desktop. Inspired by the convenience of WSL, it manages a virtualized macOS runtime in the background and presents supported apps in their own windows alongside your Windows applications.
 

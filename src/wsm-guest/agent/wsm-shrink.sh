@@ -25,7 +25,8 @@ sudo rm -rf "/Library/Application Support/com.apple.idleassetsd/Customer/"* 2>/d
 # caches at the next boot (minutes of full CPU, app launches 10 s instead of 2).
 sudo log erase --all >/dev/null 2>&1
 sudo rm -rf /private/var/log/*.gz /private/var/log/asl/*.asl /Library/Logs/DiagnosticReports/* ~/Library/Logs/* 2>/dev/null
-sudo mdutil -a -i off >/dev/null 2>&1; sudo mdutil -a -E >/dev/null 2>&1
+[[ -f ~/Library/WSM/desktop-mode ]] || sudo mdutil -a -i off >/dev/null 2>&1   # full desktop: Spotlight stays on
+sudo mdutil -a -E >/dev/null 2>&1
 sudo rm -f /private/var/vm/sleepimage 2>/dev/null
 # Local snapshots hold deleted data alive.
 for s in $(tmutil listlocalsnapshotdates / 2>/dev/null | grep -E '^[0-9]'); do sudo tmutil deletelocalsnapshots $s >/dev/null 2>&1; done

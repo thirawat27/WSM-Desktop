@@ -12,6 +12,8 @@
 //   - Paused (QMP "stop"): no app open; vCPUs stop, so no CPU is used. Resume is instant.
 //   - Off: after a longer idle period, the runtime shuts down cleanly and its memory is freed.
 //     The next app start boots macOS (cold start).
+#include "wsm/desktop_mode.hpp"
+
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -56,6 +58,13 @@ public:
     // display has no window, so the size also goes to reims-vgpu as REIMS_VGPU_HEADLESS_MODE.
     std::string display_resolution() const;
     bool set_display_resolution(const std::string& resolution, std::string& err);
+    // Full desktop (desktop_mode.hpp): macOS's whole screen in a window of its own. The runtime must
+    // be off to change it; it needs the GPU device, whose window it is.
+    DesktopMode desktop_mode() const;
+    bool set_desktop_mode(DesktopMode mode, std::string& err);
+    // Ends QEMU at once but in order (its disk image is written out and closed), for when macOS
+    // can't be asked to shut down: Windows is ending and macOS is still booting.
+    bool quit_now(uint32_t wait_ms);
     // Graphics (graphics_fallback.hpp): "reims-vgpu" (GPU acceleration) or "vmware-svga"
     // (compatible, no GPU). Switching stops a running runtime; it starts again on the next app.
     std::string graphics() const;

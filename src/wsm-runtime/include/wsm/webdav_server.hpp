@@ -13,6 +13,10 @@
 
 namespace wsm::runtime {
 
+// "C:\\Users\\a b.dmg" -> "C/Users/a%20b.dmg", the file's place under guest_url(); empty for a path
+// that isn't on a drive letter (a network share) or that the share doesn't serve.
+std::string share_url_path(const std::wstring& windows_path);
+
 class WebDavServer {
 public:
     WebDavServer(uint16_t port, std::string token);

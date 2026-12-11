@@ -370,6 +370,22 @@ bool export_diagnostics(const std::string& root, std::string& out_path) {
 }
 
 // The macOS runtime must stay invisible: any top-level window owned by a QEMU process is hidden.
+// Full desktop mode: macOS's own window is what the user works in, so it is left alone.
+std::atomic<bool> g_full_desktop{false};
+
+// Brings macOS's desktop window to the front (opened again, or an app opened from WSM).
+void show_runtime_desktop(DWORD runtime_pid) {
+    if (!runtime_pid) return;
+    EnumWindows([](HWND h, LPARAM want) -> BOOL {
+        DWORD pid = 0; GetWindowThreadProcessId(h, &pid);
+        wchar_t cls[64]{}; GetClassNameW(h, cls, 64);
+        if (pid != static_cast<DWORD>(want) || !IsWindowVisible(h) || wcscmp(cls, L"ConsoleWindowClass") == 0) return TRUE;
+        if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
+        SetForegroundWindow(h);
+        return FALSE;
+    }, static_cast<LPARAM>(runtime_pid));
+}
+
 void hide_runtime_windows_once() {
     std::vector<DWORD> pids;
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -387,6 +403,19 @@ void hide_runtime_windows_once() {
         // stays rendered but off-screen, out of the taskbar and Alt+Tab, and click-through.
         for (DWORD p : *v) if (p == pid) {
             wchar_t cls[64]{}; GetClassNameW(h, cls, 64);
+            if (g_full_desktop.load()) {
+                // The desktop's window stays where the user has it. Closing it ended QEMU in two
+                // seconds, which to macOS is a power cut, so its X (and the taskbar's Close
+                // window) is off: shut down from the Apple menu or WSM.
+                if (wcscmp(cls, L"SDL_app") != 0) continue;
+                HMENU menu = GetSystemMenu(h, FALSE);
+                const UINT state = menu ? GetMenuState(menu, SC_CLOSE, MF_BYCOMMAND) : static_cast<UINT>(-1);
+                if (state != static_cast<UINT>(-1) && !(state & MF_GRAYED)) {
+                    EnableMenuItem(menu, SC_CLOSE, MF_BYCOMMAND | MF_GRAYED);
+                    DrawMenuBar(h);
+                }
+                continue;
+            }
             if (wcscmp(cls, L"IME") == 0 || wcscmp(cls, L"MSCTFIME UI") == 0) continue;
             RECT r{}; GetWindowRect(h, &r);
             LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
@@ -617,9 +646,13 @@ LRESULT CALLBACK end_session_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         auto st = g_end_hook->runtime->status().state;
         if (st == wsm::runtime::RtState::Paused) { std::string e; g_end_hook->runtime->resume(e); Sleep(1500); }
         if (st == wsm::runtime::RtState::Running || st == wsm::runtime::RtState::Paused) {
-            g_end_hook->streamer->quick("sync; sudo shutdown -h now", nullptr, 8000);
-            for (int i = 0; i < 90 && g_end_hook->runtime->status().pid; ++i) Sleep(500);   // up to 45 s
+            // macOS that is still booting can't be asked (no session yet): waiting for it only ran
+            // into Windows ending QEMU, which left its disk image and PID file as after a crash.
+            const bool asked = g_end_hook->streamer->quick("sync; sudo shutdown -h now", nullptr, 8000) == 0 ||
+                               g_end_hook->streamer->watching();
+            for (int i = 0; asked && i < 90 && g_end_hook->runtime->status().pid; ++i) Sleep(500);   // up to 45 s
         }
+        g_end_hook->runtime->quit_now(3000);   // still there: let QEMU close its disk image itself
         ShutdownBlockReasonDestroy(h);
         return 0;
     }
@@ -785,6 +818,18 @@ int main() {
 
     // (The old in-guest agent bridge isn't started: windows, input and launching go through the
     // streamer, and nothing listens on the agent port, so it only spun reconnecting.)
+    auto sync_full_desktop = [&] {
+        const bool on = runtime.desktop_mode() != wsm::runtime::DesktopMode::Off &&
+                        std::filesystem::exists(wsm_root + "\\runtime\\config\\runtime-ready.json") &&
+                        !std::filesystem::exists(wsm_root + "\\runtime\\config\\setup-running");
+        g_full_desktop.store(on);
+        streamer.set_full_desktop(on);
+    };
+    sync_full_desktop();
+    std::atomic<bool> desktop_switching{false};
+    std::mutex desktop_mu;
+    std::string desktop_error;   // why the last switch failed
+
     streamer.start();
 
     // The Windows drives in macOS (~/Windows/C, ~/Windows/D ...), like WSL's /mnt/c. A random
@@ -872,6 +917,8 @@ int main() {
         int64_t idle_paused_at = 0;   // when the idle rule below paused the runtime
         for (;;) {
             Sleep(5000);
+            if (desktop_switching.load()) continue;
+            sync_full_desktop();   // setup, or a graphics fallback, can end the full desktop
             auto st = runtime.status().state;
             // Settings > "Free memory when idle": a pause keeps macOS's memory reserved; on PCs
             // with little RAM the user can have WSM shut macOS down instead, 10 minutes after it
@@ -945,7 +992,7 @@ int main() {
             bool idle = wsm::runtime::runtime_idle_ready(st == wsm::runtime::RtState::Running,
                         streamer.desktop_ready(), streamer.window_count(),
                         installer.busy() || provisioner.busy() || macos27_builder.busy() || app_scan_busy.load() || streamer.launching(),
-                        now - streamer.last_activity_ms()) &&
+                        now - streamer.last_activity_ms(), g_full_desktop.load()) &&
                         std::filesystem::exists(wsm_root + "\\runtime\\config\\runtime-ready.json") &&
                         !std::filesystem::exists(wsm_root + "\\runtime\\config\\setup-running") &&
                         !std::filesystem::exists(wsm_root + "\\runtime\\config\\no-autopause") &&
@@ -1137,6 +1184,56 @@ int main() {
 
     std::cout << "[wsmd] WSM Runtime Daemon listening on http://127.0.0.1:17421\n";
 
+    // Runs a desktop switch in the background; the caller has set desktop_switching.
+    auto desktop_blocked = [&] {
+        return provisioner.busy() || installer.busy() || macos27_builder.busy() ||
+               std::filesystem::exists(wsm_root + "\\runtime\\config\\setup-running") || desktop_switching.exchange(true);
+    };
+    auto switch_desktop = [&](wsm::runtime::DesktopMode want) {
+        { std::lock_guard<std::mutex> l(desktop_mu); desktop_error.clear(); }
+        std::thread([&, want] {
+            std::string e;
+            bool ok = true;
+            bool restart = want != wsm::runtime::DesktopMode::Off;
+            if (runtime.desktop_mode() != want) {
+                restart = restart || runtime.status().pid != 0;
+                if (runtime.status().state == wsm::runtime::RtState::Paused) { runtime.resume(e); Sleep(1500); }
+                if (runtime.status().pid) {
+                    if (streamer.watching()) streamer.quick("sync; sudo shutdown -h now", nullptr, 8000);
+                    ok = runtime.shutdown(e);
+                }
+                ok = ok && runtime.set_desktop_mode(want, e);
+                if (ok) {
+                    const std::filesystem::path saved_file = wsm_root + "\\runtime\\config\\desktop-memory-before";
+                    int cpus = 4; uint64_t mib = 5120;
+                    runtime.resources(cpus, mib);
+                    MEMORYSTATUSEX ms{}; ms.dwLength = sizeof(ms);
+                    GlobalMemoryStatusEx(&ms);
+                    const uint64_t host = ms.ullTotalPhys >> 20;
+                    std::string ignored;   // macOS also works with the size it has
+                    if (want != wsm::runtime::DesktopMode::Off) {
+                        const uint64_t better = wsm::runtime::desktop_memory_mib(host, mib);
+                        if (better != mib && runtime.set_resources(cpus, better, ignored)) std::ofstream(saved_file, std::ios::trunc) << mib << "\n";
+                    } else {
+                        std::string saved;
+                        { std::ifstream f(saved_file); std::getline(f, saved); }
+                        const uint64_t before = wsm::runtime::app_windows_memory_mib(mib, saved, host);
+                        if (before == mib || runtime.set_resources(cpus, before, ignored)) {
+                            std::error_code fec; std::filesystem::remove(saved_file, fec);
+                        }
+                    }
+                }
+                sync_full_desktop();
+            }
+            if (ok && restart) {
+                ok = runtime.ensure_running(e);
+                if (ok) { streamer.kick(); if (want != wsm::runtime::DesktopMode::Off) show_runtime_desktop(runtime.status().pid); }
+            }
+            if (!ok) { std::lock_guard<std::mutex> l(desktop_mu); desktop_error = e.empty() ? "The desktop couldn't be opened." : e; }
+            desktop_switching.store(false);
+        }).detach();
+    };
+
     std::atomic<int> tray_request{-1};
     wsm::runtime::TrayIcon tray;
     tray.start([&](wsm::runtime::TrayAction action) { tray_request.store(static_cast<int>(action)); });
@@ -1148,6 +1245,13 @@ int main() {
             wchar_t executable[32768]{}; GetModuleFileNameW(nullptr, executable, 32768);
             const auto manager = std::filesystem::path(executable).parent_path() / "WsmManager.exe";
             ShellExecuteW(nullptr, L"open", manager.c_str(), nullptr, manager.parent_path().c_str(), SW_SHOWNORMAL);
+        } else if (tray_action == static_cast<int>(wsm::runtime::TrayAction::Desktop)) {
+            // Already the full desktop: to the front. Otherwise macOS restarts into it, so ask.
+            const auto mode = runtime.desktop_mode();
+            if (runtime.status().pid && mode == wsm::runtime::DesktopMode::Off &&
+                MessageBoxW(nullptr, L"macOS restarts to open its full desktop. Open Mac apps will close.", L"WSM",
+                            MB_OKCANCEL | MB_ICONQUESTION | MB_SETFOREGROUND) != IDOK) continue;
+            if (!desktop_blocked()) switch_desktop(mode == wsm::runtime::DesktopMode::Off ? wsm::runtime::DesktopMode::Window : mode);
         } else if (tray_action == static_cast<int>(wsm::runtime::TrayAction::StopRuntime)) {
             if (!provisioner.busy()) {
                 if (streamer.watching()) streamer.quick("sudo shutdown -h now", nullptr, 5000);
@@ -1549,6 +1653,27 @@ int main() {
             } else {
                 resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_escape_str(res_err) + "\"}");
             }
+        } else if (method == "GET" && path == "/api/desktop") {
+            std::string derr;
+            { std::lock_guard<std::mutex> l(desktop_mu); derr = desktop_error; }
+            resp = http_response(200, "OK", std::string("{\"mode\":\"") + wsm::runtime::desktop_mode_name(runtime.desktop_mode()) +
+                                 "\",\"switching\":" + (desktop_switching.load() ? "true" : "false") +
+                                 ",\"available\":" + (runtime.graphics() == "reims-vgpu" ? "true" : "false") +
+                                 ",\"running\":" + (runtime.status().pid ? "true" : "false") +
+                                 ",\"error\":\"" + json_escape_str(derr) + "\"}");
+        } else if (method == "POST" && path == "/api/desktop") {
+            // Body: "window", "fullscreen" or "off". macOS restarts when the mode changes; the same
+            // mode again starts or wakes macOS and brings its window to the front.
+            ++foreground_requests;
+            const std::string body = extract_http_body(req);
+            if (!wsm::runtime::valid_desktop_mode(body)) {
+                resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"Choose window, fullscreen or off.\"}");
+            } else if (desktop_blocked()) {
+                resp = http_response(409, "Conflict", "{\"ok\":false,\"error\":\"WSM is busy. Try again when it finishes.\"}");
+            } else {
+                switch_desktop(wsm::runtime::parse_desktop_mode(body));
+                resp = http_response(200, "OK", "{\"ok\":true}");
+            }
         } else if (method == "GET" && path == "/api/settings/display") {
             // The Mac screen's size (#165). Mac windows can be at most this big, and macOS draws
             // a sharp HiDPI desktop on its own from 3840 pixels wide.
@@ -1557,10 +1682,9 @@ int main() {
             resp = http_response(200, "OK", "{\"resolution\":\"" + runtime.display_resolution() + "\",\"host_width\":" +
                                  std::to_string(dm.dmPelsWidth) + ",\"host_height\":" + std::to_string(dm.dmPelsHeight) + "}");
         } else if (method == "POST" && path == "/api/settings/display") {
-            static const char* kSizes[] = {"1920x1080", "2560x1440", "3200x1800", "3840x2160"};
             const std::string want = extract_http_body(req);
             std::string disp_err;
-            if (std::find(std::begin(kSizes), std::end(kSizes), want) == std::end(kSizes)) disp_err = "Choose one of the listed screen sizes.";
+            if (!wsm::runtime::valid_display_resolution(want)) disp_err = "Choose a size from 1024 x 720 to 7680 x 4320 (width a multiple of 16, even height).";
             if (disp_err.empty() && runtime.set_display_resolution(want, disp_err)) {
                 const bool running = runtime.status().pid != 0;
                 resp = http_response(200, "OK", std::string("{\"ok\":true,\"restart_needed\":") + (running ? "true" : "false") + "}");
@@ -1874,6 +1998,10 @@ int main() {
                     int cpus = 4; uint64_t mib = 5120;
                     runtime.resources(cpus, mib);
                     if (mib < 8192) hint = ",\"hint\":\"Xcode works best with at least 8 GB of memory for macOS. You can change this in Settings > Resources.\"";
+                }
+                if (g_full_desktop.load()) {   // the app opens in macOS's own window
+                    show_runtime_desktop(runtime.status().pid);
+                    hint += ",\"desktop\":true";
                 }
                 resp = http_response(200, "OK",
                                      std::string("{\"ok\":true") + hint + ",\"dispatched\":" + (sent ? "true" : "false") +

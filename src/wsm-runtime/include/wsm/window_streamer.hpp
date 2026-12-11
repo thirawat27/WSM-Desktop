@@ -48,6 +48,11 @@ public:
     // Empty title-bar area (uniform pixels near the top) drags natively on Windows.
     int hit_caption(uint64_t window_id, int x, int y);
 
+    // Full desktop: macOS shows in reims-vgpu's own window, so no app window is streamed and
+    // macOS's screen, windows and full-screen Spaces are left to the user.
+    void set_full_desktop(bool on);
+    bool full_desktop() const noexcept { return full_desktop_.load(); }
+
     // Opens an app inside the runtime by bundle identifier (falls back to a path/name).
     bool launch_app(const std::string& bundle_id_or_path, std::string& err);
     // Runs a shell command inside the runtime as the runtime user. Returns exit code.
@@ -59,6 +64,10 @@ public:
     // Copies a file into / out of the runtime user's home (remote paths relative to $HOME).
     bool copy_to_guest(const std::string& local, const std::string& remote_rel) const;
     bool copy_from_guest(const std::string& remote, const std::string& local) const;
+    // The same copy, fetched by macOS from WSM's share of the Windows drives: no SSH encryption,
+    // about 1.5x scp's speed for large installers. False (nothing left behind) when the share is
+    // off or the copy isn't complete; use copy_to_guest then.
+    bool fetch_to_guest(const std::wstring& local, const std::string& remote_rel) const;
     // Shared clipboard (text). on_guest_clipboard is called when a Mac app copies text;
     // set_guest_clipboard puts Windows' clipboard text on the Mac pasteboard.
     void set_on_guest_clipboard(std::function<void(const std::string&)> f) { on_guest_clipboard_ = std::move(f); }
@@ -258,7 +267,7 @@ private:
     std::string hidden_bundle_;        // started hidden by prewarm_apps; its windows stay
     int64_t hidden_until_ms_ = 0;      // off Windows until the user opens it (guarded by mu_)
     std::function<void(const std::string&)> on_guest_clipboard_;
-    std::mutex share_mu_;
+    mutable std::mutex share_mu_;
     std::string share_url_;
     bool share_on_ = false;
     std::mutex clip_mu_;
@@ -279,6 +288,7 @@ private:
 
     // VNC framebuffer (BGRX) and the area changed since the capture loop last looked.
     std::atomic<bool> vnc_live_{false};
+    std::atomic<bool> full_desktop_{false};
     uintptr_t vnc_sock_ = static_cast<uintptr_t>(~0ULL);
     std::mutex fb_mu_;
     // Writes to the VNC socket come from two threads (update requests, input pokes).

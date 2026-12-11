@@ -10,6 +10,7 @@
 #include "wsm/window_focus.hpp"
 #include "wsm/ssh_port.hpp"
 #include "wsm/host_probe.hpp"
+#include "wsm/webdav_server.hpp"
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -91,7 +92,8 @@ var so = $.NSFileHandle.fileHandleWithStandardOutput;
 function out(s) { so.writeData($(s + "\n").dataUsingEncoding($.NSUTF8StringEncoding)); }
 // The runtime's desktop is one flat colour. Nothing else is ever shown, and the host turns
 // that colour transparent where it shows through a window's rounded corners.
-try {
+// Not in full desktop mode (wsm-trim.sh --desktop), where the desktop is the user's own.
+if (!$.NSFileManager.defaultManager.fileExistsAtPath("/Users/wsm/Library/WSM/desktop-mode")) try {
   var dir = "/Users/wsm/Library/Application Support/WSM", png = dir + "/backdrop.png";
   var fm = $.NSFileManager.defaultManager;
   fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(dir, true, $(), null);
@@ -343,6 +345,23 @@ bool WindowStreamer::copy_to_guest(const std::string& local, const std::string& 
     return scp(local, "wsm@127.0.0.1:" + remote_rel, 120 * 60 * 1000) == 0;   // a 12 GB Xcode archive on a slow disk
 }
 
+bool WindowStreamer::fetch_to_guest(const std::wstring& local, const std::string& remote_rel) const {
+    std::string url;
+    {
+        std::lock_guard<std::mutex> lk(share_mu_);
+        if (!share_on_) return false;
+        url = share_url_;
+    }
+    const std::string path = share_url_path(local);
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(std::filesystem::path(local), ec);
+    if (url.empty() || path.empty() || ec) return false;
+    for (const std::string& s : {url, remote_rel}) for (char c : s) if (c == '\'' || c == '"' || c == '\\' || c == '$' || c == '`') return false;
+    const std::string dst = "\"$HOME/" + remote_rel + "\"";
+    return guest_exec("curl -sf -o " + dst + " '" + url + path + "' && [ \"$(stat -f %z " + dst + ")\" = " + std::to_string(size) +
+                      " ] || { rm -f " + dst + "; exit 1; }", nullptr, 120 * 60 * 1000) == 0;
+}
+
 bool WindowStreamer::copy_from_guest(const std::string& remote, const std::string& local) const {
     return scp("wsm@127.0.0.1:" + remote, local, 120000) == 0;
 }
@@ -426,7 +445,7 @@ bool WindowStreamer::launch_app(const std::string& app, std::string& err) {
         for (const auto& [wid, window] : wins_)
             if (window.bundle == app || window.owner == app ||
                 (app.find('/') != std::string::npos && guest_app_name(app) == window.owner)) visible = true;
-        if (!visible) pending_launches_[app] = now_ms();
+        if (!visible && !full_desktop_.load()) pending_launches_[app] = now_ms();
     }
     std::string out;
     int rc = quick(cmd, &out, timeout_ms);
@@ -667,6 +686,13 @@ void WindowStreamer::prewarm_apps() {
     }).detach();
 }
 
+void WindowStreamer::set_full_desktop(bool on) {
+    if (full_desktop_.exchange(on) == on) return;
+    if (!on) return;
+    { std::lock_guard<std::mutex> lk(mu_); pending_launches_.clear(); }
+    apply_window_list(kDisconnected);   // drop streamed windows; quits no app
+}
+
 void WindowStreamer::start() {
     if (running_.exchange(true)) return;
     std::filesystem::create_directories(root_ + "\\cache\\tmp");
@@ -834,7 +860,8 @@ void WindowStreamer::watch_loop() {
                             quick("mkdir -p ~/Library/Caches/WSM/icons ~/Library/Caches/WSM/inbox", nullptr, 15000);
                             if (copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-trim.sh", "Library/Caches/WSM/wsm-trim.sh")) {
                                 std::string out;
-                                int trc = guest_exec("zsh ~/Library/Caches/WSM/wsm-trim.sh", &out, 120000);
+                                int trc = guest_exec(std::string("zsh ~/Library/Caches/WSM/wsm-trim.sh") +
+                                                     (full_desktop_.load() ? " --desktop" : ""), &out, 120000);
                                 trim_report_ = out;
                                 prewarm_apps();
                                 mount_share();
@@ -987,7 +1014,8 @@ void WindowStreamer::post_setup_cleanup() {
     std::ofstream(cfg + "compact-pending") << "after setup\n";
 }
 
-void WindowStreamer::apply_window_list(const std::string& list) {
+void WindowStreamer::apply_window_list(const std::string& reported) {
+    const std::string list = full_desktop_.load() ? std::string(kDisconnected) : reported;
     std::map<uint32_t, GuestWin> seen;
     std::stringstream ss(list);
     std::string item;
@@ -1255,7 +1283,7 @@ void WindowStreamer::vnc_loop() {
     WSADATA wsa{};
     WSAStartup(MAKEWORD(2, 2), &wsa);
     while (running_.load()) {
-        if (!watching_.load()) { vnc_live_.store(false); Sleep(500); continue; }
+        if (!watching_.load() || full_desktop_.load()) { vnc_live_.store(false); Sleep(500); continue; }
         // The streamer also launches SSH children with handle inheritance enabled. Keep the
         // VNC connection private to wsmd so a child cannot retain it after this loop closes it.
         SOCKET s = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0,

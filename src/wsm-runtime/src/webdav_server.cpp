@@ -288,6 +288,22 @@ bool dest_target(const Request& r, const std::string& token, Target& t) {
 
 } // namespace
 
+std::string share_url_path(const std::wstring& windows_path) {
+    std::error_code ec;
+    std::wstring p = fs::absolute(fs::path(windows_path), ec).wstring();
+    if (ec) return {};
+    if (p.rfind(L"\\\\?\\", 0) == 0) p.erase(0, 4);
+    if (p.size() < 4 || !((p[0] >= L'A' && p[0] <= L'Z') || (p[0] >= L'a' && p[0] <= L'z')) || p[1] != L':' || p[2] != L'\\') return {};
+    std::string url = narrow(p.substr(0, 1));
+    std::string rest = narrow(p.substr(2)), seg;
+    for (char c : rest + "\\") {
+        if (c != '\\') { seg.push_back(c); continue; }
+        if (!seg.empty()) url += "/" + url_encode_segment(seg);
+        seg.clear();
+    }
+    return url;
+}
+
 WebDavServer::WebDavServer(uint16_t port, std::string token) : port_(port), token_(std::move(token)) {}
 WebDavServer::~WebDavServer() { stop(); }
 

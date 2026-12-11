@@ -166,6 +166,8 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
             gpu_action(fault, 0, is_macos27()) == GpuAction::UseCompatible &&
             reims("set " + vm_ + " --graphics vmware-svga") == 0) {
             record_graphics_fallback(gpu_fault_name(fault));
+            std::error_code dec;   // the full desktop is the GPU device's window
+            fs::remove(root_ + "\\runtime\\config\\desktop-mode", dec);
             if (reims("start " + vm_, &out) == 0) return done();
         }
         err = fault == GpuFault::BelowFloor && is_macos27()
@@ -252,11 +254,17 @@ void RuntimeHost::apply_profile() {
         std::ifstream toml(vm_dir_ + "\\vm.toml");   // closed before reims-ctl rewrites it
         all.assign(std::istreambuf_iterator<char>(toml), std::istreambuf_iterator<char>());
     }
-    // Always, once installed: no window for macOS's screen (setup leaves it on; it showed the
-    // Apple logo and progress bar at every boot).
-    if (std::filesystem::exists(root_ + "\\runtime\\config\\runtime-ready.json") &&
-        all.find("REIMS_VGPU_WINDOW = \"0\"") == std::string::npos)
-        reims("set " + vm_ + " --env REIMS_VGPU_WINDOW=0");
+    // Once installed, no window for macOS's screen (setup leaves it on; it showed the Apple logo
+    // and progress bar at every boot), unless the user chose the full desktop, which is that window.
+    if (std::filesystem::exists(root_ + "\\runtime\\config\\runtime-ready.json")) {
+        const DesktopMode mode = desktop_mode();
+        const std::string window = mode == DesktopMode::Off ? "0" : "1";
+        const std::string borderless = mode == DesktopMode::Fullscreen ? "true" : "false";
+        if (all.find("REIMS_VGPU_WINDOW = \"" + window + "\"") == std::string::npos)
+            reims("set " + vm_ + " --env REIMS_VGPU_WINDOW=" + window);
+        if (all.find("borderless = " + borderless) == std::string::npos)
+            reims("set " + vm_ + " --borderless " + borderless);
+    }
     // WSM's QEMU options, checked against vm.toml itself (setup replaces the extra args, so a
     // marker file could claim options that are gone): frames pushed by QEMU's VNC server, zero
     // writes stored as nothing (so the image can shrink), and two QMP sockets of WSM's own,
@@ -395,6 +403,39 @@ bool RuntimeHost::compact(std::string& err, uint64_t* before_bytes, uint64_t* af
     return true;
 }
 
+DesktopMode RuntimeHost::desktop_mode() const {
+    std::ifstream f(root_ + "\\runtime\\config\\desktop-mode", std::ios::binary);
+    return parse_desktop_mode(std::string(std::istreambuf_iterator<char>(f), {}));
+}
+
+bool RuntimeHost::set_desktop_mode(DesktopMode mode, std::string& err) {
+    if (!fs::exists(vm_dir_ + "\\vm.toml")) { err = "The macOS runtime isn't installed."; return false; }
+    if (fs::exists(root_ + "\\runtime\\config\\setup-running")) { err = "macOS is still being set up."; return false; }
+    if (mode != DesktopMode::Off && graphics() != "reims-vgpu") { err = "The full desktop needs GPU acceleration. Turn it on in Settings > Graphics first."; return false; }
+    std::lock_guard<std::mutex> l(mu_);
+    if (pid()) { err = "macOS must be shut down first."; return false; }
+    const std::string marker = root_ + "\\runtime\\config\\desktop-mode";
+    std::error_code ec;
+    if (mode == DesktopMode::Off) {
+        fs::remove(marker, ec);
+        if (ec) { err = "WSM couldn't save the desktop setting."; return false; }
+        return true;   // apply_profile hides the window again at the next start
+    }
+    std::ofstream f(marker, std::ios::trunc);
+    f << desktop_mode_name(mode) << "\n";
+    f.close();
+    if (!f) { err = "WSM couldn't save the desktop setting."; return false; }
+    return true;
+}
+
+bool RuntimeHost::quit_now(uint32_t wait_ms) {
+    if (!pid()) return true;
+    std::string r;
+    qmp("{\"execute\":\"quit\"}", r, 2000);
+    for (uint32_t t = 0; t < wait_ms && pid(); t += 100) Sleep(100);
+    return pid() == 0;
+}
+
 bool RuntimeHost::shutdown(std::string& err) {
     std::lock_guard<std::mutex> l(mu_);
     if (!pid()) return true;
@@ -457,6 +498,7 @@ bool RuntimeHost::set_graphics(const std::string& mode, std::string& err) {
     }
     // reims-ctl makes the OpenCore image again for the other graphics' drivers.
     if (reims("set " + vm_ + " --graphics " + mode) != 0) { err = "WSM couldn't change the graphics."; return false; }
+    if (mode == "vmware-svga") fs::remove(root_ + "\\runtime\\config\\desktop-mode", ec);   // the GPU device's window
     if (mode == "reims-vgpu") {
         fs::remove(root_ + "\\runtime\\config\\graphics-fallback.json", ec);
         fs::remove(root_ + "\\runtime\\config\\gpu-lost", ec);
