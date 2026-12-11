@@ -4,9 +4,9 @@ How to use macOS in WSM-Desktop: the whole system, or its apps in Windows window
 
 ## Set up macOS
 
-1. Open WSM. The first page shows whether your PC is ready.
+1. Open WSM and select **Get started**. The next page shows the download, the space needed and your drive.
 2. Choose where macOS goes. An SSD makes setup and every later start much faster. **Use an installer I already have** takes a `macOS-…-offline-installer.img` that WSM downloaded before, on this PC or another one.
-3. Select **Begin**. Setup takes about 40 to 60 minutes on an SSD. You can use the PC meanwhile; keep it on and online.
+3. Select **Install**. Setup takes about 40 to 60 minutes on an SSD. You can use the PC meanwhile; keep it on and online.
 
 If setup is interrupted, open WSM again. It continues with what is already done.
 
