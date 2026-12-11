@@ -38,6 +38,10 @@ Switching back to app windows applies WSM's own macOS settings again, so changes
 - Apps built only for Apple silicon: the virtual Mac is an Intel one.
 - `.exe`, `.apk` and `.ipa` files.
 
+## Installing over WSM
+
+The installer updates an existing WSM in place and keeps its macOS runtime, apps and settings. The two can't be installed side by side.
+
 ## Following the original project
 
 ```
@@ -45,4 +49,8 @@ git fetch upstream
 git merge upstream/main
 ```
 
-Most of this edition is in `src/wsm-runtime/include/wsm/desktop_mode.hpp`, the `--desktop` part of `src/wsm-guest/agent/wsm-trim.sh`, and the code that uses them, to keep such merges small. After a merge, check that `kLatestPath` in `updater.cpp` still names this repository.
+Most of this edition is in `src/wsm-runtime/include/wsm/desktop_mode.hpp`, the `--desktop` part of `src/wsm-guest/agent/wsm-trim.sh`, and the code that uses them, to keep such merges small. After a merge, check that `kLatestPath` in `updater.cpp` still names this repository, and that `version.hpp` still has this edition's version.
+
+## Making a release
+
+`packaging/build-release.ps1 -BinDir <built programs> -RuntimeRoot <an installed WSM>` stages the files in `dist`, and Inno Setup 6 makes the installer from them with `packaging/wsm-setup.iss`. The updater looks for `WSM-Desktop-Setup-<version>.exe` in the newest release.

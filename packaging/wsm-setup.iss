@@ -1,7 +1,9 @@
-; Build with ISCC /DStageDir="..." /DMyAppVersion="0.2.7" WSM-Setup.iss
+; Build with ISCC /DStageDir="..." /DMyAppVersion="1.0.0" WSM-Setup.iss
 #ifndef MyAppVersion
-  #define MyAppVersion "0.2.7"
+  #define MyAppVersion "1.0.0"
 #endif
+; The original WSM's id, on purpose: this edition installs over it and keeps its macOS runtime.
+; Two copies can't run side by side (same ports and file associations).
 #ifndef AppIdValue
   #define AppIdValue "{{FC777B63-3C0A-4B29-9E05-817D50AA8BA9}"
 #endif
@@ -9,16 +11,19 @@
   #define StageDir SourcePath + "..\dist\WSM-" + MyAppVersion + "-win64"
 #endif
 #ifndef OutputName
-  #define OutputName "WSM-Setup-" + MyAppVersion
+  #define OutputName "WSM-Desktop-Setup-" + MyAppVersion
 #endif
 
 [Setup]
 AppId={#AppIdValue}
-AppName=WSM
+AppName=WSM-Desktop
 AppVersion={#MyAppVersion}
-AppPublisher=mxhm11cr
+AppPublisher=thirawat27
+AppPublisherURL=https://github.com/thirawat27/WSM-Desktop
+AppSupportURL=https://github.com/thirawat27/WSM-Desktop/issues
+VersionInfoVersion={#MyAppVersion}
 DefaultDirName={localappdata}\Programs\WSM
-DefaultGroupName=WSM
+DefaultGroupName=WSM-Desktop
 UsePreviousAppDir=yes
 DisableProgramGroupPage=yes
 DisableReadyPage=no
@@ -42,11 +47,15 @@ Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs c
 #ifndef UpgradeSmokeTest
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"; Flags: unchecked
+; Shortcuts of the original WSM this replaces.
+[InstallDelete]
+Type: files; Name: "{autoprograms}\WSM.lnk"
+Type: files; Name: "{autodesktop}\WSM.lnk"; Tasks: desktopicon
 [Icons]
-Name: "{autoprograms}\WSM"; Filename: "{app}\bin\WsmManager.exe"; WorkingDir: "{app}\bin"
-Name: "{autodesktop}\WSM"; Filename: "{app}\bin\WsmManager.exe"; WorkingDir: "{app}\bin"; Tasks: desktopicon
+Name: "{autoprograms}\WSM-Desktop"; Filename: "{app}\bin\WsmManager.exe"; WorkingDir: "{app}\bin"
+Name: "{autodesktop}\WSM-Desktop"; Filename: "{app}\bin\WsmManager.exe"; WorkingDir: "{app}\bin"; Tasks: desktopicon
 [Run]
-Filename: "{app}\bin\WsmManager.exe"; Description: "Launch WSM"; Flags: nowait postinstall skipifsilent unchecked
+Filename: "{app}\bin\WsmManager.exe"; Description: "Launch WSM-Desktop"; Flags: nowait postinstall skipifsilent unchecked
 #endif
 
 [Code]

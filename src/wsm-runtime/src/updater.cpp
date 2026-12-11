@@ -278,7 +278,7 @@ void Updater::check_now() {
         while (!tag.empty() && (tag[0] == 'v' || tag[0] == 'V')) tag.erase(0, 1);
         next.latest = tag;
         next.error.clear();
-        // The Windows installer asset: WSM-Setup-<version>.exe.
+        // The Windows installer asset: WSM-Desktop-Setup-<version>.exe.
         next.installer_url.clear(); next.installer_size = 0; next.installer_sha256.clear();
         for (size_t from = 0;;) {
             size_t at = 0;
@@ -286,7 +286,7 @@ void Updater::check_now() {
             if (url.empty()) break;
             from = at + 1;
             const std::string name = url.substr(url.find_last_of('/') + 1);
-            if (name.rfind("WSM-Setup-", 0) != 0 || name.size() < 5 || name.substr(name.size() - 4) != ".exe") continue;
+            if (name.rfind("WSM-Desktop-Setup-", 0) != 0 || name.size() < 5 || name.substr(name.size() - 4) != ".exe") continue;
             if (url.rfind("https://github.com/", 0) != 0) continue;
             next.installer_url = url;
             // Fields of the same asset come before browser_download_url.
@@ -336,7 +336,7 @@ bool Updater::install(std::string& error) {
         const fs::path dir = fs::path(tmp) / L"WSM-Update";
         std::error_code ec;
         fs::create_directories(dir, ec);
-        const fs::path setup = dir / (L"WSM-Setup-" + widen(s.latest) + L".exe");
+        const fs::path setup = dir / (L"WSM-Desktop-Setup-" + widen(s.latest) + L".exe");
         std::string dl_error;
         bool ok = https_get(widen(s.installer_url), nullptr, setup.wstring(), 1ull << 31, dl_error);
         if (ok && s.installer_size && fs::file_size(setup, ec) != s.installer_size) { ok = false; dl_error = "The downloaded update is incomplete."; }

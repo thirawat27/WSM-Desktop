@@ -5,7 +5,7 @@
 // Installing an update:
 //   - WSM installed with winget: `winget upgrade --id mxhm11cr.WSM` (winget verifies the
 //     installer against its manifest);
-//   - otherwise the release's WSM-Setup-<version>.exe is downloaded, its size and (when GitHub
+//   - otherwise the release's WSM-Desktop-Setup-<version>.exe is downloaded, its size and (when GitHub
 //     publishes one) SHA-256 digest are checked, and it runs silently as an upgrade of this
 //     installation (/VERYSILENT /UPGRADE=1).
 // Either way the installer replaces WSM's program files only; the macOS runtime, apps and
@@ -25,7 +25,7 @@ int compare_versions(const std::string& a, const std::string& b);
 struct UpdateState {
     std::string current;
     std::string latest;          // newest release version, without a leading "v"
-    std::string installer_url;   // its WSM-Setup-*.exe
+    std::string installer_url;   // its WSM-Desktop-Setup-*.exe
     uint64_t installer_size = 0;
     std::string installer_sha256;  // lowercase hex, empty when GitHub has none
     bool available = false;

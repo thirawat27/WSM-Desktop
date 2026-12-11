@@ -5,6 +5,9 @@
 # list, no browser cache, no keys). macOS itself is never shipped: setup downloads it from Apple
 # on the user's PC.
 #
+# The runtime binaries (reims-ctl, QEMU, kexts) come from -RuntimeRoot: a folder laid out like
+# an installed WSM. Default: this repository.
+#
 # Layout (paths the code resolves relative to the install root):
 #   bin\                      wsm.exe, wsmd.exe, WsmManager.exe, wsmlaunch.exe
 #   ui\                       the WSM library and setup wizard
@@ -13,7 +16,7 @@
 #   runtime\reims-ctl\qemu\current\   QEMU with reims-vgpu, x86-64 only, debug info stripped
 #   runtime\reims-ctl\prebuilt\       the GPU option ROM and macOS GPU kexts
 #   licenses\
-param([string]$Version = "0.2.0", [switch]$NoZip, [string]$BinDir = "", [string]$QemuDir = "")
+param([string]$Version = "1.0.0", [switch]$NoZip, [string]$BinDir = "", [string]$QemuDir = "", [string]$RuntimeRoot = "")
 
 $ErrorActionPreference = 'Stop'
 $root  = Split-Path -Parent $PSScriptRoot
@@ -21,6 +24,7 @@ if ($Version -notmatch '^[0-9A-Za-z][0-9A-Za-z._-]*$') { throw 'Invalid package 
 $stage = Join-Path $root "dist\WSM-$Version-win64"
 $zip   = Join-Path $root "dist\WSM-$Version-win64.zip"
 $strip = Join-Path $root "toolchains\msys64\clang64\bin\llvm-strip.exe"
+if (-not $RuntimeRoot) { $RuntimeRoot = $root }
 if (-not $BinDir) { $BinDir = Join-Path $root 'build\native\bin' }
 
 function Copy-Dir($from, $to, [string[]]$excludeFiles = @(), [string[]]$excludeDirs = @()) {
@@ -51,13 +55,13 @@ foreach ($d in 'agent', 'provision', 'macos27') {
 
 # 2. The runtime owner.
 New-Item -ItemType Directory -Force -Path "$stage\cache\cargo\bin" | Out-Null
-foreach ($exe in 'reims-ctl.exe', 'reims-util.exe') { Copy-Item (Join-Path $root "cache\cargo\bin\$exe") "$stage\cache\cargo\bin\" -Force }
-Copy-Dir (Join-Path $root 'runtime\reims-ctl\prebuilt') "$stage\runtime\reims-ctl\prebuilt"
+foreach ($exe in 'reims-ctl.exe', 'reims-util.exe') { Copy-Item (Join-Path $RuntimeRoot "cache\cargo\bin\$exe") "$stage\cache\cargo\bin\" -Force }
+Copy-Dir (Join-Path $RuntimeRoot 'runtime\reims-ctl\prebuilt') "$stage\runtime\reims-ctl\prebuilt"
 
 # 3. QEMU, as a real folder (reims-ctl loads qemu\current\bin\qemu-system-x86_64.exe).
 #    Only what an x86-64 macOS guest uses: no firmware for other CPUs, no second (windowless)
 #    QEMU build, no developer tools.
-if (-not $QemuDir) { $QemuDir = Join-Path $root 'runtime\reims-ctl\qemu\current' }
+if (-not $QemuDir) { $QemuDir = Join-Path $RuntimeRoot 'runtime\reims-ctl\qemu\current' }
 $qemu = (Get-Item -LiteralPath $QemuDir).FullName
 $t = (Get-Item $qemu).Target; if ($t) { $qemu = @($t)[0] }
 $otherCpus = @('edk2-aarch64-*', 'edk2-riscv64-*', 'edk2-loongarch64-*', 'hexagon*', 'hppa-firmware*', 'openbios-*',
