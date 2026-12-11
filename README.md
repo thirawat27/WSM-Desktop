@@ -1,13 +1,15 @@
 <p align="center"><img src="assets/branding/wsm-icon.png" width="128" alt="WSM-Desktop icon"></p>
 <h1 align="center">WSM-Desktop</h1>
-<p align="center"><strong>Mac apps and the whole Mac desktop, on Windows.</strong></p>
+<p align="center"><strong>The whole of macOS, running on Windows.</strong></p>
 <p align="center"><img src="assets/branding/release-badge.svg" alt="Release 1.0.1"> <img src="assets/branding/platform-badge.svg" alt="Windows x64 and Windows on ARM64"> <img src="assets/branding/runtime-badge.svg" alt="macOS Tahoe"></p>
 <p align="center"><a href="README.th.md">ภาษาไทย</a> · <a href="https://github.com/thirawat27/WSM-Desktop/releases/latest">Download</a> · <a href="docs/GUIDE.md">Guide</a> · <a href="docs/TROUBLESHOOTING.md">Troubleshooting</a></p>
 
-WSM-Desktop runs macOS in a virtual machine and puts it to work on your Windows desktop. Use it in one of two ways, and switch in **Settings > Display**:
+WSM-Desktop runs the complete macOS on your PC, not just its apps: the desktop, Dock, menu bar, Finder, System Settings and Terminal, with files and settings that stay. It is a real macOS in a virtual machine, drawn by your graphics card.
 
-- **App windows**: each Mac app has its own window, taskbar button and Start menu entry.
-- **Full desktop**: all of macOS, with its Dock and Finder, in one window or full screen.
+Use it in one of two ways, and switch in **Settings > Display**:
+
+- **Full desktop**: the whole system in one window or full screen, as on a Mac.
+- **App windows**: the same macOS, with each app in a Windows window of its own, with a taskbar button and a Start menu entry.
 
 It is an independent edition of [WSM by mxhm11cr](https://github.com/mxhm11cr/WSM), based on 0.2.7. [What differs](docs/DESKTOP-EDITION.md).
 

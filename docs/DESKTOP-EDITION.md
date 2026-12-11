@@ -4,6 +4,8 @@ WSM-Desktop is an independent edition of [WSM](https://github.com/mxhm11cr/WSM) 
 
 ## Two ways to use macOS
 
+Both run the same complete macOS. The full desktop shows all of it; app windows show only the apps and hide the rest.
+
 Choose in **Settings > Display > How macOS is shown**. macOS restarts when the mode changes; apps and files stay.
 
 | | Original: app windows | Full desktop (in a window, or full screen) |

@@ -44,10 +44,10 @@ const VIEWS = {
   welcome() {
     pane.innerHTML = `
       <img class="hero" src="/ui/wsm.png" alt="" />
-      <h2>Mac apps, at home on Windows</h2>
-      <p class="lede">WSM sets up macOS on this PC. Install a Mac app once and it opens like any Windows app.</p>
+      <h2>The whole of macOS, at home on Windows</h2>
+      <p class="lede">WSM sets up the complete macOS on this PC. Use its whole desktop, or open its apps like any Windows app.</p>
       <dl class="features">
-        <div><dt data-icon="window">Your choice of view</dt><dd>Each Mac app in its own window, or the whole Mac desktop.</dd></div>
+        <div><dt data-icon="window">Your choice of view</dt><dd>The whole Mac desktop, or each Mac app in its own window.</dd></div>
         <div><dt data-icon="grid">Start and taskbar</dt><dd>Mac apps are in the Start menu, and you can pin them.</dd></div>
         <div><dt data-icon="camera">Your devices</dt><dd>Use this PC's camera, files and USB devices in Mac apps.</dd></div>
       </dl>`;

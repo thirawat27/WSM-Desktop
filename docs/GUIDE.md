@@ -1,6 +1,6 @@
 # Guide
 
-How to do everyday things in WSM-Desktop. For problems, see [Troubleshooting](TROUBLESHOOTING.md).
+How to use macOS in WSM-Desktop: the whole system, or its apps in Windows windows. For problems, see [Troubleshooting](TROUBLESHOOTING.md).
 
 ## Set up macOS
 
@@ -9,6 +9,16 @@ How to do everyday things in WSM-Desktop. For problems, see [Troubleshooting](TR
 3. Select **Begin**. Setup takes about 40 to 60 minutes on an SSD. You can use the PC meanwhile; keep it on and online.
 
 If setup is interrupted, open WSM again. It continues with what is already done.
+
+## Use the whole of macOS
+
+1. Select **Mac desktop** at the bottom of the WSM window. macOS restarts the first time, because the mode changes.
+2. Work in it as on a Mac: Dock, Spotlight, Finder, System Settings, Terminal.
+3. For full screen, choose **Full desktop, full screen** in **Settings > Display > How macOS is shown**.
+
+**Example: set up a development Mac.** Open the Mac desktop, start Terminal from Spotlight and run `xcode-select --install`. What you install stays, also when you go back to app windows.
+
+The mouse and keyboard move freely between macOS and Windows. Shut macOS down from its Apple menu; the window's close button is off, because closing it would cut the power. The full desktop needs GPU acceleration. [More about both ways](DESKTOP-EDITION.md#two-ways-to-use-macos).
 
 ## Install a Mac app
 

@@ -1,12 +1,14 @@
 <p align="center"><img src="assets/branding/wsm-icon.png" width="128" alt="ไอคอน WSM-Desktop"></p>
 <h1 align="center">WSM-Desktop</h1>
-<p align="center"><strong>ใช้แอป Mac และเดสก์ท็อป Mac ทั้งเครื่อง บน Windows</strong></p>
+<p align="center"><strong>รัน macOS ได้ทั้งระบบ บน Windows</strong></p>
 <p align="center"><a href="README.md">English</a> · <a href="https://github.com/thirawat27/WSM-Desktop/releases/latest">ดาวน์โหลด</a> · <a href="docs/GUIDE.md">คู่มือ (อังกฤษ)</a></p>
 
-WSM-Desktop รัน macOS ในเครื่องเสมือน แล้วนำมาใช้บนเดสก์ท็อป Windows ได้ 2 แบบ สลับได้ที่ **Settings > Display**
+WSM-Desktop รัน macOS ตัวเต็มบน PC ของคุณ ไม่ใช่แค่เปิดแอป Mac มีครบทั้งเดสก์ท็อป Dock แถบเมนู Finder, System Settings และ Terminal ไฟล์และการตั้งค่าอยู่ต่อทุกครั้งที่เปิด เป็น macOS จริงในเครื่องเสมือน ใช้การ์ดจอของคุณวาดภาพ
 
-- **App windows** แอป Mac แต่ละตัวมีหน้าต่าง ปุ่มบนทาสก์บาร์ และรายการในเมนู Start ของตัวเอง
-- **Full desktop** เห็น macOS ทั้งเครื่อง มี Dock และ Finder ครบ อยู่ในหน้าต่างเดียวหรือเต็มจอ
+ใช้ได้ 2 แบบ สลับได้ที่ **Settings > Display**
+
+- **Full desktop** เห็น macOS ทั้งระบบในหน้าต่างเดียวหรือเต็มจอ เหมือนใช้เครื่อง Mac
+- **App windows** ใช้ macOS ตัวเดียวกัน แต่แอปแต่ละตัวมีหน้าต่าง ปุ่มบนทาสก์บาร์ และรายการในเมนู Start ของ Windows
 
 เป็นรุ่นแยกอิสระที่พัฒนาต่อจาก [WSM ของ mxhm11cr](https://github.com/mxhm11cr/WSM) เวอร์ชัน 0.2.7 ดู[สิ่งที่ต่างจากต้นฉบับ](docs/DESKTOP-EDITION.md)
 
