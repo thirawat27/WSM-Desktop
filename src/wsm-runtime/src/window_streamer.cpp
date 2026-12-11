@@ -11,6 +11,7 @@
 #include "wsm/ssh_port.hpp"
 #include "wsm/host_probe.hpp"
 #include "wsm/webdav_server.hpp"
+#include "wsm/host_timezone.hpp"
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -866,6 +867,8 @@ void WindowStreamer::watch_loop() {
                             if (!running_.load()) return;
                             // scp doesn't create folders, and cache cleanup inside macOS can remove it.
                             quick("mkdir -p ~/Library/Caches/WSM/icons ~/Library/Caches/WSM/inbox", nullptr, 15000);
+                            if (const std::string set_zone = guest_timezone_command(host_timezone()); !set_zone.empty())
+                                guest_exec(set_zone, nullptr, 20000);
                             if (copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-trim.sh", "Library/Caches/WSM/wsm-trim.sh")) {
                                 std::string out;
                                 int trc = guest_exec(std::string("zsh ~/Library/Caches/WSM/wsm-trim.sh") +

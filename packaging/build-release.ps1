@@ -16,7 +16,7 @@
 #   runtime\reims-ctl\qemu\current\   QEMU with reims-vgpu, x86-64 only, debug info stripped
 #   runtime\reims-ctl\prebuilt\       the GPU option ROM and macOS GPU kexts
 #   licenses\
-param([string]$Version = "1.0.0", [switch]$NoZip, [string]$BinDir = "", [string]$QemuDir = "", [string]$RuntimeRoot = "")
+param([string]$Version = "1.0.1", [switch]$NoZip, [string]$BinDir = "", [string]$QemuDir = "", [string]$RuntimeRoot = "")
 
 $ErrorActionPreference = 'Stop'
 $root  = Split-Path -Parent $PSScriptRoot

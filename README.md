@@ -1,9 +1,9 @@
 <p align="center"><img src="assets/branding/wsm-icon.png" width="128" alt="WSM icon"></p>
 <h1 align="center">WSM-Desktop</h1>
 <p align="center"><strong>Windows Subsystem for macOS</strong><br>Like WSL — but for macOS apps.</p>
-<p align="center"><img src="assets/branding/release-badge.svg" alt="Release 1.0.0"> <img src="assets/branding/platform-badge.svg" alt="Windows x64 and Windows on ARM64"> <img src="assets/branding/runtime-badge.svg" alt="macOS Tahoe"></p>
+<p align="center"><img src="assets/branding/release-badge.svg" alt="Release 1.0.1"> <img src="assets/branding/platform-badge.svg" alt="Windows x64 and Windows on ARM64"> <img src="assets/branding/runtime-badge.svg" alt="macOS Tahoe"></p>
 
-> **This is WSM-Desktop, an independent edition of [WSM by mxhm11cr](https://github.com/mxhm11cr/WSM).** It adds a full macOS desktop, like a regular virtual machine, which you can switch on and off in Settings; the original app-window mode is still there. See [what differs](docs/DESKTOP-EDITION.md). The text below is mostly the original project's; the versions it names are the original's. **[Download WSM-Desktop 1.0.0](https://github.com/thirawat27/WSM-Desktop/releases/download/v1.0.0/WSM-Desktop-Setup-1.0.0.exe)** ([release notes](docs/RELEASE-1.0.0.md)).
+> **This is WSM-Desktop, an independent edition of [WSM by mxhm11cr](https://github.com/mxhm11cr/WSM).** It adds a full macOS desktop, like a regular virtual machine, which you can switch on and off in Settings; the original app-window mode is still there. See [what differs](docs/DESKTOP-EDITION.md). The text below is mostly the original project's; the versions it names are the original's. **[Download WSM-Desktop 1.0.1](https://github.com/thirawat27/WSM-Desktop/releases/download/v1.0.1/WSM-Desktop-Setup-1.0.1.exe)** ([release notes](docs/RELEASE-1.0.1.md)).
 
 WSM brings macOS applications to your Windows desktop. Inspired by the convenience of WSL, it manages a virtualized macOS runtime in the background and presents supported apps in their own windows alongside your Windows applications.
 
@@ -13,7 +13,7 @@ After setup, add an app through the WSM library or open a supported Mac installe
 
 Please search existing [issues](https://github.com/mxhm11cr/WSM/issues) before opening a new one. Add useful details and diagnostics to an existing report when it matches your problem, rather than posting duplicates or repeated requests for updates. This project is still at the beginning: we need time to investigate, test and improve it. Thank you for giving us room to work and helping with clear, respectful reports.
 
-[Download 1.0.0](https://github.com/thirawat27/WSM-Desktop/releases/download/v1.0.0/WSM-Desktop-Setup-1.0.0.exe) · [Getting started](#getting-started) · [Discord](https://discord.gg/xYSAg4SfAJ) · [Features](#features) · [Screenshots](#screenshots) · [Performance](#performance) · [How it works](#how-it-works) · [FAQ](#faq)
+[Download 1.0.1](https://github.com/thirawat27/WSM-Desktop/releases/download/v1.0.1/WSM-Desktop-Setup-1.0.1.exe) · [Getting started](#getting-started) · [Discord](https://discord.gg/xYSAg4SfAJ) · [Features](#features) · [Screenshots](#screenshots) · [Performance](#performance) · [How it works](#how-it-works) · [FAQ](#faq)
 
 ## See it running
 
@@ -55,7 +55,7 @@ https://github.com/user-attachments/assets/dc418428-faef-4d71-acfd-998a7267f0c0
 
 [Watch the full library video](assets/videos/library.mp4)
 
-For a detailed list of changes, see the [WSM-Desktop 1.0.0 release notes](docs/RELEASE-1.0.0.md) and those of [WSM 0.2.7](docs/RELEASE-0.2.7.md), which it is based on.
+For a detailed list of changes, see the release notes of WSM-Desktop [1.0.1](docs/RELEASE-1.0.1.md) and [1.0.0](docs/RELEASE-1.0.0.md) and those of [WSM 0.2.7](docs/RELEASE-0.2.7.md), which it is based on.
 
 ## Features
 
@@ -93,13 +93,13 @@ These allocations are configured in WSM Settings. Leave enough memory and CPU re
 
 ### Windows on ARM64
 
-`WSM-Desktop-Setup-1.0.0.exe` also installs on Windows on ARM64, including Snapdragon PCs. WSM runs through Windows' x64 emulation, while the x86-64 macOS guest uses QEMU's TCG software CPU emulation. Setup, first boot and CPU-heavy apps can take several times longer than on an x64 PC using WHPX. Graphics-driver availability remains relevant, and the x86-64 guest retains its app-architecture limitations.
+`WSM-Desktop-Setup-1.0.1.exe` also installs on Windows on ARM64, including Snapdragon PCs. WSM runs through Windows' x64 emulation, while the x86-64 macOS guest uses QEMU's TCG software CPU emulation. Setup, first boot and CPU-heavy apps can take several times longer than on an x64 PC using WHPX. Graphics-driver availability remains relevant, and the x86-64 guest retains its app-architecture limitations.
 
 The AMD/ARM support changes were developer-tested on an Intel PC; real AMD and ARM64 hardware coverage is still being expanded. Include a WSM diagnostic report when reporting a platform-specific failure.
 
 ### Installation
 
-1. Download [WSM-Desktop-Setup-1.0.0.exe](https://github.com/thirawat27/WSM-Desktop/releases/download/v1.0.0/WSM-Desktop-Setup-1.0.0.exe).
+1. Download [WSM-Desktop-Setup-1.0.1.exe](https://github.com/thirawat27/WSM-Desktop/releases/download/v1.0.1/WSM-Desktop-Setup-1.0.1.exe).
 2. Run the installer and choose where to install WSM.
 3. Open WSM and follow the setup wizard to prepare the macOS runtime.
 4. Add a supported app or choose a built-in app from the library, then launch it from WSM or its shortcut.

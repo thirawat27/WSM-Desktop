@@ -30,6 +30,7 @@ Switching back to app windows applies WSM's own macOS settings again, so changes
 - Installers are fetched by macOS from WSM's share of the Windows drives, which is faster than the encrypted copy. That copy remains the fallback, and is used when the share is off.
 - When Windows shuts down while macOS is still starting, WSM now closes the virtual machine in order. Before, Windows ended it, as in a crash.
 - The window reporter inside macOS no longer grows by about 200 MB an hour ([#219](https://github.com/mxhm11cr/WSM/issues/219) in the original).
+- macOS gets the time zone of Windows when it connects, instead of staying on US Pacific time. A zone you choose in macOS stays until Windows' own zone changes.
 - More Mac screen sizes, including this PC's own.
 - Updates come from this repository's releases, so the original's installer doesn't replace this edition.
 
