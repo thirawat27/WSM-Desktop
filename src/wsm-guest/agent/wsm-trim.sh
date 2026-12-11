@@ -13,12 +13,12 @@ U=$(id -u)
 # --desktop: the user works in macOS's own desktop (WSM's full desktop mode), so everything hidden
 # or switched off below for single app windows comes back. DESKTOP_VERSION: see restore_desktop.
 DESKTOP_MARK=~/Library/WSM/desktop-mode
-DESKTOP_VERSION=1
+DESKTOP_VERSION=2
 if [[ "$1" == --desktop ]]; then
     FULL_DESKTOP=1
 else
     FULL_DESKTOP=0
-    rm -f $DESKTOP_MARK
+    rm -f $DESKTOP_MARK ~/Library/WSM/spotlight-pending
 fi
 # Keep the Dock out of captured application pixels, including runtimes already trimmed.
 if (( ! FULL_DESKTOP )) && [[ "$(defaults read com.apple.dock autohide 2>/dev/null)" != 1 ||
@@ -123,16 +123,36 @@ system_jobs=(
 
 # Full desktop: macOS as Apple ships it. Once per switch to this mode, so what the user changes in
 # System Settings afterwards (Dock, hot corners, widgets) stays.
-# Still off: usage analytics and crash statistics (never seen, only load), and macOS updates: an
-# update replaces the system under WSM's OpenCore and GPU drivers and can leave it unbootable.
+# Still off: usage analytics and crash statistics (never seen, only load), background analysis for
+# Apple Intelligence (Intel Macs don't have it), suggestions and photo recognition, which together
+# kept every core busy for the first minute after each start; and macOS updates: an update replaces
+# the system under WSM's OpenCore and GPU drivers and can leave it unbootable.
+SPOTLIGHT_PENDING=~/Library/WSM/spotlight-pending
+spotlight_on() {   # only until it worked once: after that it's the user's setting
+    [[ -f $SPOTLIGHT_PENDING ]] || return
+    sudo -n mdutil -i on / /System/Volumes/Data >/dev/null 2>&1
+    mdutil -s /System/Volumes/Data 2>/dev/null | grep -q 'Indexing enabled' && rm -f $SPOTLIGHT_PENDING
+}
 restore_desktop() {
     local keep_off=(com.apple.SoftwareUpdateNotificationManager com.apple.softwareupdated com.apple.mobile.softwareupdated
         com.apple.ap.adprivacyd com.apple.ap.promotedcontentd com.apple.metrickitd com.apple.diagnosticextensionsd
         com.apple.spindump_agent com.apple.spindump com.apple.metadata.mds.spindump com.apple.analyticsd
         com.apple.audioanalyticsd com.apple.ecosystemanalyticsd com.apple.wifianalyticsd com.apple.inputanalyticsd
         com.apple.osanalytics.osanalyticshelper com.apple.systemstats.analysis com.apple.systemstats.daily
-        com.apple.systemstats.microstackshot_periodic com.apple.SiriTTSTrainingAgent com.apple.tipsd)
+        com.apple.systemstats.microstackshot_periodic com.apple.SiriTTSTrainingAgent com.apple.tipsd
+        com.apple.siriinferenced com.apple.siriknowledged com.apple.intelligencecontextd com.apple.intelligenceflowd
+        com.apple.intelligenceplatformd com.apple.intelligencetasksd com.apple.generativeexperiencesd
+        com.apple.knowledge-agent com.apple.knowledgeconstructiond com.apple.suggestd com.apple.duetexpertd
+        com.apple.triald com.apple.triald.system com.apple.mlhostd com.apple.modelmanagerd com.apple.contextstored
+        com.apple.spotlightknowledged com.apple.spotlightknowledged.importer com.apple.spotlightknowledged.updater
+        com.apple.ContextStoreAgent com.apple.photoanalysisd com.apple.mediaanalysisd
+        com.apple.PerfPowerServices com.apple.PerfPowerServicesExtended com.apple.perfpowermetricd)
     local j p on=0
+    for j in $keep_off; do
+        launchctl disable gui/$U/$j 2>/dev/null; launchctl bootout gui/$U/$j 2>/dev/null
+        sudo -n launchctl disable user/$U/$j 2>/dev/null; sudo -n launchctl disable system/$j 2>/dev/null
+        sudo -n launchctl bootout system/$j 2>/dev/null
+    done
     for j in $user_jobs; do
         (( ${keep_off[(Ie)$j]} )) && continue
         launchctl enable gui/$U/$j 2>/dev/null; sudo -n launchctl enable user/$U/$j 2>/dev/null
@@ -148,10 +168,11 @@ restore_desktop() {
         on=$((on + 1))
     done
     # Spotlight searches files again. Setup leaves a marker that keeps it off whatever mdutil says.
-    # mds only looks for the marker as it starts and SIP doesn't let it be restarted, so indexing
-    # begins the next time macOS starts.
+    # mds only looks for the marker as it starts and SIP doesn't let it be restarted, so until
+    # macOS starts again "on" isn't taken: spotlight_on repeats it on later connects.
     sudo -n rm -f /System/Volumes/Data/.metadata_never_index
-    sudo -n mdutil -i on / /System/Volumes/Data >/dev/null 2>&1
+    mkdir -p ~/Library/WSM && touch $SPOTLIGHT_PENDING
+    spotlight_on
     local k
     for k in autohide autohide-delay autohide-time-modifier no-bouncing launchanim mineffect show-recents \
              wvous-tl-corner wvous-tr-corner wvous-bl-corner wvous-br-corner \
@@ -181,7 +202,15 @@ JXA
     echo "desktop: v$DESKTOP_VERSION restored ($on jobs on)"
 }
 if (( FULL_DESKTOP )); then
-    [[ "$(cat $DESKTOP_MARK 2>/dev/null)" == "$DESKTOP_VERSION" ]] && { echo "desktop: up to date (v$DESKTOP_VERSION)"; exit 0; }
+    # Windows keeps the Windows key for itself, so Command is on Ctrl (Ctrl+C copies), as in WSM's
+    # app windows, and Control is on the Windows key. Lasts until macOS restarts; the app-window
+    # mode sends Command itself and must not have it.
+    hidutil property --set '{"UserKeyMapping":[
+        {"HIDKeyboardModifierMappingSrc":0x7000000E0,"HIDKeyboardModifierMappingDst":0x7000000E3},
+        {"HIDKeyboardModifierMappingSrc":0x7000000E4,"HIDKeyboardModifierMappingDst":0x7000000E7},
+        {"HIDKeyboardModifierMappingSrc":0x7000000E3,"HIDKeyboardModifierMappingDst":0x7000000E0},
+        {"HIDKeyboardModifierMappingSrc":0x7000000E7,"HIDKeyboardModifierMappingDst":0x7000000E4}]}' >/dev/null 2>&1
+    [[ "$(cat $DESKTOP_MARK 2>/dev/null)" == "$DESKTOP_VERSION" ]] && { spotlight_on; echo "desktop: up to date (v$DESKTOP_VERSION)"; exit 0; }
     restore_desktop
     exit 0
 fi

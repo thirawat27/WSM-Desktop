@@ -264,6 +264,10 @@ void RuntimeHost::apply_profile() {
             reims("set " + vm_ + " --env REIMS_VGPU_WINDOW=" + window);
         if (all.find("borderless = " + borderless) == std::string::npos)
             reims("set " + vm_ + " --borderless " + borderless);
+        // The desktop never takes the mouse and keyboard for itself: a click used to lock both in
+        // until Ctrl+Alt+Win, and users couldn't get back to Windows.
+        if (mode != DesktopMode::Off && all.find("capture = false") == std::string::npos)
+            reims("set " + vm_ + " --capture false");
     }
     // WSM's QEMU options, checked against vm.toml itself (setup replaces the extra args, so a
     // marker file could claim options that are gone): frames pushed by QEMU's VNC server, zero

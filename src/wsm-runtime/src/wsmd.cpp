@@ -408,6 +408,9 @@ void hide_runtime_windows_once() {
                 // seconds, which to macOS is a power cut, so its X (and the taskbar's Close
                 // window) is off: shut down from the Apple menu or WSM.
                 if (wcscmp(cls, L"SDL_app") != 0) continue;
+                wchar_t title[64]{}; GetWindowTextW(h, title, 64);
+                if (wcsncmp(title, L"Reims vGPU", 10) == 0)
+                    SendMessageTimeoutW(h, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"macOS \u2014 WSM-Desktop"), SMTO_ABORTIFHUNG, 500, nullptr);
                 HMENU menu = GetSystemMenu(h, FALSE);
                 const UINT state = menu ? GetMenuState(menu, SC_CLOSE, MF_BYCOMMAND) : static_cast<UINT>(-1);
                 if (state != static_cast<UINT>(-1) && !(state & MF_GRAYED)) {

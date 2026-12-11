@@ -296,6 +296,8 @@ async function openApp(app) {
     const r = await api("/api/apps/launch", { method: "POST", body: app.id });
     if (r.ok === false) toast(r.error || `${app.name} couldn't open.`, "bad");
     else if (r.hint) toast(r.hint);
+    // Full desktop: it opens inside macOS's window, so no window of its own ever shows up here.
+    if (r.desktop) { state.busy.delete(app.id); renderApps(); return; }
   } catch { toast("WSM's background service isn't responding. Close and reopen WSM.", "bad"); }
   // Keep bouncing until its window shows up (or give up after a while).
   const t0 = Date.now();

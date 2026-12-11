@@ -88,6 +88,9 @@ int64_t now_ms() {
 // wid|pid|layer|x|y|w|h|owner|bundle, separated by ';'. Runs until the SSH session closes.
 const char* kWindowScript = R"JXA(
 ObjC.import('CoreGraphics'); ObjC.import('AppKit');
+// Declared as returning an object, so the list can be released below: JXA never does, and the
+// reporter grew by ~200 MB an hour (upstream #219).
+ObjC.bindFunction('CGWindowListCopyWindowInfo', ['id', ['unsigned int', 'unsigned int']]);
 var so = $.NSFileHandle.fileHandleWithStandardOutput;
 function out(s) { so.writeData($(s + "\n").dataUsingEncoding($.NSUTF8StringEncoding)); }
 // The runtime's desktop is one flat colour. Nothing else is ever shown, and the host turns
@@ -123,6 +126,9 @@ function bid(pid) {
   if (b) bundles[pid] = b; return b;
 }
 var last = "", n = 0, lastSetup = null;
+// Full desktop: nothing is streamed, so only the clipboard and Setup Assistant are watched, and
+// WindowServer isn't asked for its window list 20 times a second.
+var desk = $.NSFileManager.defaultManager.fileExistsAtPath("/Users/wsm/Library/WSM/desktop-mode");
 // The pasteboard's changeCount never changes in this process (no run loop takes its
 // notifications: issue #163, Mac copies never reached Windows), so the text itself is compared,
 // by its length and hash, a few times a second.
@@ -130,7 +136,7 @@ var pb = $.NSPasteboard.generalPasteboard, pbKey = null, pbTick = 0;
 function pbText() { var t = pb.stringForType("public.utf8-plain-text"); return (t && !t.isNil()) ? t : null; }
 (function () { var t = pbText(); pbKey = t ? t.length + ":" + t.hash : ""; })();
 while (true) {
-  if (++pbTick % 6 == 0) {
+  if (++pbTick % (desk ? 1 : 6) == 0) {
     var t = pbText(), key = t ? t.length + ":" + t.hash : "";
     if (key != pbKey) {                           // the app copied something: send it to Windows
       pbKey = key;
@@ -138,7 +144,9 @@ while (true) {
         out("C " + ObjC.unwrap(t.dataUsingEncoding($.NSUTF8StringEncoding).base64EncodedStringWithOptions(0)));
     }
   }
-  var l = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1 | 16, 0))) || [];
+  if (desk && pbTick % 10 != 1) { out("K"); delay(0.4); continue; }
+  var info = $.CGWindowListCopyWindowInfo(1 | 16, 0), l = [];
+  if (info && !info.isNil()) { l = ObjC.deepUnwrap(info) || []; info.release; }
   var r = [], setup = false;
   for (var i = l.length - 1; i >= 0; i--) {   // back to front
     var w = l[i], L = w.kCGWindowLayer, o = w.kCGWindowOwnerName || "";
@@ -863,7 +871,7 @@ void WindowStreamer::watch_loop() {
                                 int trc = guest_exec(std::string("zsh ~/Library/Caches/WSM/wsm-trim.sh") +
                                                      (full_desktop_.load() ? " --desktop" : ""), &out, 120000);
                                 trim_report_ = out;
-                                prewarm_apps();
+                                if (!full_desktop_.load()) prewarm_apps();
                                 mount_share();
                                 // After the first app launch has had the disk to itself.
                                 std::thread([this] {
