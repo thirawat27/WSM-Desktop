@@ -1,6 +1,8 @@
-# WSM-Desktop, next version
+# WSM-Desktop 1.1.0
 
-Not released yet.
+Download and run **WSM-Desktop-Setup-1.1.0.exe** over your WSM or WSM-Desktop installation: your macOS, Mac apps and settings are kept. Save your Mac documents and shut macOS down in WSM's settings first. WSM-Desktop 1.0.0 and 1.0.1 also offer this update in their settings.
+
+The installer isn't code-signed, so Windows SmartScreen may warn about an unknown publisher. Compare the file with `SHA256SUMS-1.1.0.txt` before you run it.
 
 ## New
 
@@ -41,3 +43,7 @@ Not released yet.
 - macOS lets the colours of Mac windows further back shine through sidebars and some backgrounds. **Reduce transparency** in macOS turns that off ([Troubleshooting](TROUBLESHOOTING.md#app-windows)).
 - Network drives were tested with a simulated server that stops answering, not with a real NAS. Handing over USB devices through UsbDk wasn't tested.
 - Tested on one Windows 11 x64 PC with macOS 26.
+
+## Bundled components
+
+QEMU, reims-ctl, reims-util and the GPU kexts are still the unmodified binaries of WSM 0.2.7. Their licenses are in the `licenses` folder of the installation and in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md). macOS isn't included: setup downloads it from Apple.

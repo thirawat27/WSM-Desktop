@@ -1,7 +1,7 @@
 <p align="center"><img src="assets/branding/wsm-icon.png" width="128" alt="WSM-Desktop icon"></p>
 <h1 align="center">WSM-Desktop</h1>
 <p align="center"><strong>The whole of macOS, running on Windows.</strong></p>
-<p align="center"><img src="assets/branding/release-badge.svg" alt="Release 1.0.1"> <img src="assets/branding/platform-badge.svg" alt="Windows x64 and Windows on ARM64"> <img src="assets/branding/runtime-badge.svg" alt="macOS Tahoe"></p>
+<p align="center"><img src="assets/branding/release-badge.svg" alt="Release 1.1.0"> <img src="assets/branding/platform-badge.svg" alt="Windows x64 and Windows on ARM64"> <img src="assets/branding/runtime-badge.svg" alt="macOS Tahoe"></p>
 <p align="center"><a href="README.th.md">ภาษาไทย</a> · <a href="https://github.com/thirawat27/WSM-Desktop/releases/latest">Download</a> · <a href="docs/GUIDE.md">Guide</a> · <a href="docs/TROUBLESHOOTING.md">Troubleshooting</a></p>
 
 WSM-Desktop runs the complete macOS on your PC, not just its apps: the desktop, Dock, menu bar, Finder, System Settings and Terminal, with files and settings that stay. It is a real macOS in a virtual machine, drawn by your graphics card.
@@ -46,7 +46,7 @@ Turn on virtualization in the BIOS/UEFI and **Windows Hypervisor Platform** in *
 
 1. Download `WSM-Desktop-Setup-<version>.exe` from [Releases](https://github.com/thirawat27/WSM-Desktop/releases/latest) and run it. It isn't code-signed, so SmartScreen may ask: compare the file with the published checksum first.
    ```powershell
-   Get-FileHash .\WSM-Desktop-Setup-1.0.1.exe -Algorithm SHA256
+   Get-FileHash .\WSM-Desktop-Setup-1.1.0.exe -Algorithm SHA256
    ```
 2. Open WSM and follow the three steps. WSM downloads macOS from Apple; allow 40 to 60 minutes on an SSD.
 3. Drop a Mac app on the window.
@@ -65,7 +65,7 @@ Already have WSM or WSM-Desktop? Run the installer over it. macOS, your apps and
 | [Performance](docs/PERFORMANCE.md) | Measurements, and how to make it faster |
 | [Development](docs/DEVELOPMENT.md) | Source layout, building, tests, releases |
 | [Edition differences](docs/DESKTOP-EDITION.md) | Compared with the original WSM |
-| Release notes | [Next](docs/RELEASE-NEXT.md), [1.0.1](docs/RELEASE-1.0.1.md), [1.0.0](docs/RELEASE-1.0.0.md), [WSM 0.2.7](docs/RELEASE-0.2.7.md) |
+| Release notes | [1.1.0](docs/RELEASE-1.1.0.md), [1.0.1](docs/RELEASE-1.0.1.md), [1.0.0](docs/RELEASE-1.0.0.md), [WSM 0.2.7](docs/RELEASE-0.2.7.md) |
 
 ## See it running
 

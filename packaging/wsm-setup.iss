@@ -1,6 +1,6 @@
-; Build with ISCC /DStageDir="..." /DMyAppVersion="1.0.1" WSM-Setup.iss
+; Build with ISCC /DStageDir="..." /DMyAppVersion="1.1.0" WSM-Setup.iss
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.1"
+  #define MyAppVersion "1.1.0"
 #endif
 ; The original WSM's id, on purpose: this edition installs over it and keeps its macOS runtime.
 ; Two copies can't run side by side (same ports and file associations).

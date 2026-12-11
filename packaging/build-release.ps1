@@ -17,7 +17,7 @@
 #   runtime\reims-ctl\qemu\current\   QEMU with reims-vgpu, x86-64 only, debug info stripped
 #   runtime\reims-ctl\prebuilt\       the GPU option ROM and macOS GPU kexts
 #   licenses\
-param([string]$Version = "1.0.1", [switch]$NoZip, [string]$BinDir = "", [string]$QemuDir = "", [string]$RuntimeRoot = "")
+param([string]$Version = "1.1.0", [switch]$NoZip, [string]$BinDir = "", [string]$QemuDir = "", [string]$RuntimeRoot = "")
 
 $ErrorActionPreference = 'Stop'
 $root  = Split-Path -Parent $PSScriptRoot
@@ -68,7 +68,7 @@ $t = (Get-Item $qemu).Target; if ($t) { $qemu = @($t)[0] }
 $otherCpus = @('edk2-aarch64-*', 'edk2-riscv64-*', 'edk2-loongarch64-*', 'hexagon*', 'hppa-firmware*', 'openbios-*',
                's390-ccw.img', 'slof.bin', 'skiboot.lid', 'u-boot*', 'palcode-clipper', 'opensbi-*', 'npcm*',
                'ast27x0_bootrom.bin', 'QEMU,*.bin', 'vof*.bin', 'pnv-pnor.bin', 'qemu_vga.ndrv', 'dtb')
-$devTools  = @('qemu-system-x86_64w.exe', 'qemu-io.exe', 'qemu-nbd.exe', 'qemu-storage-daemon.exe', 'qemu-edid.exe',
+$devTools  = @('qemu-system-x86_64w.exe', 'qemu-system-x86_64.*.exe', 'qemu-io.exe', 'qemu-nbd.exe', 'qemu-storage-daemon.exe', 'qemu-edid.exe',
                'elf2dmp.exe', '*.exe.debug-orig', '*.pdb', '*.log', '*.jsonl')
 Copy-Dir $qemu "$stage\runtime\reims-ctl\qemu\current" ($otherCpus + $devTools) @('include')
 # These two files are required by the bundled x86-64 QEMU command line. A package

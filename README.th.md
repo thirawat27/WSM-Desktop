@@ -43,7 +43,7 @@ WSM-Desktop รัน macOS ตัวเต็มบน PC ของคุณ �
 
 1. ดาวน์โหลด `WSM-Desktop-Setup-<version>.exe` จาก [Releases](https://github.com/thirawat27/WSM-Desktop/releases/latest) ตัวติดตั้งยังไม่ได้ลงลายเซ็นดิจิทัล SmartScreen จึงอาจเตือน ให้เทียบ checksum กับที่ประกาศไว้ก่อนเปิด
    ```powershell
-   Get-FileHash .\WSM-Desktop-Setup-1.0.1.exe -Algorithm SHA256
+   Get-FileHash .\WSM-Desktop-Setup-1.1.0.exe -Algorithm SHA256
    ```
 2. เปิด WSM แล้วทำตาม 3 ขั้น WSM จะดาวน์โหลด macOS จาก Apple โดยตรง ใช้เวลาราว 40–60 นาทีบน SSD
 3. ลากแอป Mac ใส่หน้าต่าง

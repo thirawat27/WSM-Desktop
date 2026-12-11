@@ -28,7 +28,7 @@ Without the WebView2 package, everything but `WsmManager` builds. To build one p
 
 ## How app windows work
 
-1. A script in macOS lists its windows 20 times a second: place, size, order, and which window each belongs to.
+1. A script in macOS lists its windows up to 75 times a second: place, size, order, and which window each belongs to.
 2. [`window_tree.hpp`](../src/wsm-runtime/include/wsm/window_tree.hpp) decides what gets a Windows window. A sheet, menu or bubble inside its window needs none. One that sticks out gets a window its owner owns: no taskbar button, and it moves and hides with the owner.
 3. The graphics device draws the Mac screen into a window that nobody sees: fully transparent, click-through, under everything. Windows passes its pictures on as textures, and [`screen_source.cpp`](../src/wsm-compositor/src/screen_source.cpp) and `present_screen` cut each app window out of them on the GPU. While windows change places, a window keeps its last good picture ([`window_focus.hpp`](../src/wsm-runtime/include/wsm/window_focus.hpp)).
 4. Mouse and keyboard go to the same point on the Mac screen. Moving a window happens on Windows alone; resizing drags the edge inside macOS.
@@ -65,6 +65,7 @@ $env:WSM_ROOT = 'D:\wsm-test'
    ```powershell
    packaging\build-release.ps1 -BinDir build\native\bin\Release -RuntimeRoot D:\WSM
    ```
+   `WsmManager.exe` needs the WebView2 package. Without it, take the one from the `wsm-programs` artifact that CI builds for each commit on `main`.
 3. Attach `WSM-Desktop-Setup-<version>.exe` and its checksums to a GitHub release. The updater looks for that name.
 
 ## Follow the original project

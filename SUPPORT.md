@@ -16,6 +16,6 @@ Please don't report problems of this edition to the original project. It can't f
 
 Example:
 
-> WSM-Desktop 1.0.1, Windows 11 24H2. Opened Pages, dragged the right edge of its window. The window grew, the picture stayed the old size until I clicked it. Happens every time at 125 % scaling. Report attached.
+> WSM-Desktop 1.1.0, Windows 11 24H2. Opened Pages, dragged the right edge of its window. The window grew, the picture stayed the old size until I clicked it. Happens every time at 125 % scaling. Report attached.
 
 Read files before you upload them. Leave out passwords, keys, Apple Account details and the macOS disk.
