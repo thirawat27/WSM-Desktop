@@ -28,6 +28,9 @@ UsePreviousAppDir=yes
 DisableProgramGroupPage=yes
 DisableReadyPage=no
 PrivilegesRequired=lowest
+; WSM installs per user, never elevated: a folder reached through a junction the user made
+; (WSM on another drive, #168) must work, so Inno's RedirectionGuard (error 448) stays off.
+RedirectionGuard=no
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#SourcePath}..\dist

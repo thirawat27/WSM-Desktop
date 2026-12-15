@@ -117,6 +117,15 @@ function sampleGlow(img, id) {
 // ---------- shelf ----------
 function initials(name) { return (name || "?").trim().charAt(0).toUpperCase(); }
 
+const ICON_RETRY_MS = [1500, 4000, 10000, 30000];
+// Retries an icon that failed to load, sooner at first (the tile refresh calls syncTileState).
+function retryIcon(img, url, holder) {
+  if (!holder.dataset.iconRetry || Date.now() < Number(holder.dataset.iconRetry)) return;
+  const tries = Number(holder.dataset.iconTries || 0);
+  holder.dataset.iconRetry = String(Date.now() + ICON_RETRY_MS[Math.min(tries, ICON_RETRY_MS.length - 1)]);
+  img.src = `${url}&t=${Date.now()}`;
+}
+
 function makeTile(app) {
   const node = $("tile-tpl").content.firstElementChild.cloneNode(true);
   node.dataset.id = app.id;
@@ -128,15 +137,18 @@ function makeTile(app) {
   img.onload = () => {
     img.hidden = false;
     node.querySelector(".fallback-icon")?.remove();
-    delete node.dataset.iconRetry;
+    delete node.dataset.iconRetry; delete node.dataset.iconTries;
     sampleGlow(img, app.id);
   };
   img.onerror = () => {
+    // WSM may still be starting, or the icon still being made: try again soon, then less often.
+    const tries = Number(node.dataset.iconTries || 0) + 1;
+    node.dataset.iconTries = String(tries);
+    node.dataset.iconRetry = String(Date.now() + ICON_RETRY_MS[Math.min(tries, ICON_RETRY_MS.length) - 1]);
     if (node.querySelector(".fallback-icon")) return;
     const f = document.createElement("span");
     f.className = "fallback-icon"; f.textContent = initials(app.name);
     img.hidden = true; img.after(f);
-    node.dataset.iconRetry = String(Date.now() + 30000);
   };
   node.addEventListener("click", () => app.builtin ? addBuiltin(app) : openApp(app));
   node.addEventListener("contextmenu", (e) => { e.preventDefault(); if (!app.builtin) showMenu(e.clientX, e.clientY, app); });
@@ -144,10 +156,7 @@ function makeTile(app) {
 }
 
 function syncTileState(node, app) {
-  if (node.dataset.iconRetry && Date.now() >= Number(node.dataset.iconRetry)) {
-    node.dataset.iconRetry = String(Date.now() + 30000);
-    node.querySelector("img").src = `${API}/api/apps/icon?id=${encodeURIComponent(app.id)}&t=${Date.now()}`;
-  }
+  retryIcon(node.querySelector("img"), `${API}/api/apps/icon?id=${encodeURIComponent(app.id)}`, node);
   const busy = state.busy.has(app.id);
   const running = state.running.has(app.name);
   node.toggleAttribute("data-busy", busy);
@@ -248,8 +257,13 @@ function renderSystemApps(shelf) {
       mini.className = "folder-mini";
       const img = document.createElement("img"), fallback = document.createElement("span");
       img.alt = ""; fallback.textContent = initials(app.name);
-      img.onload = () => { img.hidden = false; fallback.hidden = true; };
-      img.onerror = () => { img.hidden = true; fallback.hidden = false; };
+      img.onload = () => { img.hidden = false; fallback.hidden = true; delete mini.dataset.iconRetry; delete mini.dataset.iconTries; };
+      img.onerror = () => {
+        img.hidden = true; fallback.hidden = false;
+        const tries = Number(mini.dataset.iconTries || 0) + 1;
+        mini.dataset.iconTries = String(tries);
+        mini.dataset.iconRetry = String(Date.now() + ICON_RETRY_MS[Math.min(tries, ICON_RETRY_MS.length) - 1]);
+      };
       img.src = `${API}/api/apps/icon?id=${encodeURIComponent(app.id)}`;
       mini.dataset.id = app.id; mini.append(img, fallback);
       folder.querySelector(".folder-preview").appendChild(mini);
@@ -270,6 +284,7 @@ function renderSystemApps(shelf) {
     }
     syncTileState(tile, visible);
     const mini = folder.querySelector(`.folder-mini[data-id="${app.id}"]`);
+    if (mini) retryIcon(mini.querySelector("img"), `${API}/api/apps/icon?id=${encodeURIComponent(app.id)}`, mini);
     if (registered && mini && !mini.dataset.registered) {   // only the first four have a preview
       mini.dataset.registered = "1";
       mini.querySelector("img").src = `${API}/api/apps/icon?id=${encodeURIComponent(app.id)}&ready=1`;
@@ -630,9 +645,11 @@ const DISPLAY_SIZES = [
   ["1920x1200", "1920 × 1200"],
   ["2560x1440", "2560 × 1440"],
   ["2560x1600", "2560 × 1600"],
+  ["2880x1800", "2880 × 1800"],
   ["3440x1440", "3440 × 1440 — ultrawide"],
   ["3200x1800", "3200 × 1800"],
   ["3840x2160", "3840 × 2160 — sharp (Retina) on 4K screens"],
+  ["3840x2400", "3840 × 2400 — sharp (Retina)"],
 ];
 let displayLoaded = null;
 async function refreshDisplay() {
@@ -646,7 +663,7 @@ async function refreshDisplay() {
   // This PC's own screen size, rounded as the Mac's screen needs it, and the current one.
   const host = d.host_width ? `${d.host_width - d.host_width % 16}x${d.host_height - d.host_height % 2}` : "";
   [host, d.resolution].forEach((v) => { if (v && !sizes.some(([s]) => s === v)) sizes.unshift([v, v.replace("x", " × ")]); });
-  sizes.forEach(([v, label]) => { const o = document.createElement("option"); o.value = v; o.textContent = label; sel.appendChild(o); });
+  sizes.forEach(([v, label]) => { const o = document.createElement("option"); o.value = v; o.textContent = label + (v === host ? " — this PC's screen" : ""); sel.appendChild(o); });
   sel.value = d.resolution;
   $("display-apply").disabled = true;
   $("display-note").textContent = "The size of macOS' screen: Mac windows can be at most this big. " +
@@ -1040,9 +1057,14 @@ async function refreshApps() {
   try { state.apps = await api("/api/apps"); if (!Array.isArray(state.apps)) state.apps = []; } catch { state.apps = []; }
   renderApps();
 }
+// Polls overlap when wsmd is slow (the VM booting): only the newest refresh may write the state,
+// or an older answer arriving late puts back a runtime state or window list that's gone.
+let runtimeSeq = 0;
 async function refreshRuntime() {
+  const seq = ++runtimeSeq;
   try {
     const [vm, setup, wins] = await Promise.all([api("/api/vm/status"), api("/api/provision/status"), api("/api/windows")]);
+    if (seq !== runtimeSeq) return;
     state.runtime = setup && setup.vm_exists === false ? "not_installed" : vm.state;
     state.setup = setup;
     state.running = new Set(Array.isArray(wins) ? wins.map((w) => w.title) : []);
@@ -1055,7 +1077,7 @@ async function refreshRuntime() {
       $("dock-mem-text").textContent = `${(used / 1024).toFixed(1)} / ${(vm.ram_mb / 1024).toFixed(0)} GB`;
       $("rt-meter").style.width = `${Math.min(100, (used / vm.ram_mb) * 100).toFixed(0)}%`;
     }
-  } catch { state.runtime = "unknown"; }
+  } catch { if (seq !== runtimeSeq) return; state.runtime = "unknown"; }
   renderStatus();
   renderApps();
 }
@@ -1084,6 +1106,11 @@ $("free-space").onclick = async () => {
 // runs, Settings offers to delete 26 for its space. WSM asks macOS once (a dry run) and keeps
 // the answer; nothing is deleted without the confirmation below.
 let macos27Asked = false;
+// One pending timer per check: the 60 s intervals below call these checks too, and each call while
+// busy used to start one more 5 s / 15 s chain that never ended, so requests piled up for hours.
+const checkTimers = new Map();
+function checkAgain(fn, ms) { clearTimeout(checkTimers.get(fn)); checkTimers.set(fn, setTimeout(fn, ms)); }
+
 async function checkMacos27() {
   let s; try { s = await api("/api/macos27/status"); } catch { return; }
   if (!s) return;
@@ -1097,13 +1124,13 @@ async function checkMacos27() {
   if (s.busy) {
     row.hidden = !(last && last.macos27);
     if (s.phase === "removing") { row.hidden = false; note.textContent = "Removing macOS 26… This takes a few minutes."; btn.disabled = true; }
-    setTimeout(checkMacos27, 5000);
+    checkAgain(checkMacos27, 5000);
     return;
   }
   if (!last && !macos27Asked && state.runtime === "ready") {
     macos27Asked = true;
     await api("/api/macos27/check", { method: "POST" }).catch(() => null);
-    setTimeout(checkMacos27, 5000);
+    checkAgain(checkMacos27, 5000);
     return;
   }
   if (!last || !last.macos27) { row.hidden = true; return; }
@@ -1127,7 +1154,7 @@ $("remove-macos26").onclick = async () => {
   const r = await api("/api/macos27/remove-26", { method: "POST", body: JSON.stringify({ confirm: true }) }).catch(() => null);
   if (!r || !r.ok) { toast((r && r.error) || "Couldn't start removing macOS 26.", "bad"); return; }
   toast("Removing macOS 26…", "ok");
-  setTimeout(checkMacos27, 1000);
+  checkAgain(checkMacos27, 1000);
 };
 
 // Settings > macOS 27 > Build: on a macOS 26 runtime with GPU graphics. WSM downloads Apple's
@@ -1144,7 +1171,7 @@ async function checkMacos27Build() {
     row.hidden = false; btn.hidden = true;
     note.textContent = `Building macOS 27, step ${b.index + 1} of ${b.count}: ${b.label}…` + (b.detail ? ` (${b.detail})` : "") +
       " You can close this window; WSM carries on.";
-    setTimeout(checkMacos27Build, 15000);
+    checkAgain(checkMacos27Build, 15000);
     return;
   }
   if (b.state === "done") {
@@ -1172,7 +1199,7 @@ $("macos27-build").onclick = async () => {
   const r = await api("/api/macos27/build", { method: "POST", body: JSON.stringify({ confirm: true, license: true }) }).catch(() => null);
   if (!r || !r.ok) { toast((r && r.error) || "Couldn't start building macOS 27.", "bad"); return; }
   toast("Building macOS 27…", "ok");
-  setTimeout(checkMacos27Build, 1000);
+  checkAgain(checkMacos27Build, 1000);
 };
 
 refreshApps();
@@ -1186,8 +1213,33 @@ setInterval(() => { if (!$("macos26-row").hidden || !macos27Asked) checkMacos27(
 setInterval(refreshRuntime, 2500);
 // Pick up App Store registrations even if an automatic job starts and finishes between polls.
 setInterval(refreshApps, 10000);
+// Icons that failed to load are retried on their own schedule, not only when the shelf redraws.
+setInterval(() => {
+  document.querySelectorAll("[data-icon-retry]").forEach((holder) => {
+    const img = holder.querySelector("img");
+    if (img && holder.dataset.id) retryIcon(img, `${API}/api/apps/icon?id=${encodeURIComponent(holder.dataset.id)}`, holder);
+  });
+}, 1000);
 
 // Deep link: WsmManager.exe --settings opens straight to Settings.
 const SECTION_LINKS = ["devices", "network", "updates", "help"];
 if (location.hash === "#settings") setSettings(true);
 if (SECTION_LINKS.includes(location.hash.slice(1))) { section = location.hash.slice(1); setSettings(true); }
+
+// Endless animations pause while the window is hidden or in the background: each animated frame
+// redraws the whole window on the GPU (#247). One-off ones (a page or tile coming in) always run, or
+// the page would stay at their first, invisible frame. Only animations paused here are resumed.
+const motionPaused = new Set();
+function syncMotion() {
+  const still = (document.hidden || !document.hasFocus()) && !document.body.classList.contains("dropping");
+  for (const a of document.getAnimations()) {
+    if (!a.effect || a.effect.getTiming().iterations !== Infinity) continue;
+    if (still && a.playState === "running") { a.pause(); motionPaused.add(a); }
+    else if (!still && motionPaused.delete(a)) a.play();
+  }
+  if (!still) motionPaused.clear();
+}
+addEventListener("focus", syncMotion); addEventListener("blur", syncMotion);
+document.addEventListener("visibilitychange", syncMotion);
+setInterval(syncMotion, 2000);   // animations that started since (a new state, a new tile)
+syncMotion();

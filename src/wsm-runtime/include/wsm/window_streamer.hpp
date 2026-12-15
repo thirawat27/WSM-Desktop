@@ -138,6 +138,11 @@ private:
         bool had_parent = false;      // macOS reported one at some time
         uint32_t owner_wid = 0;       // the same, resolved (window_tree.hpp); 0: a window of its own
         bool hosted = false;          // has a Windows window; not when its owner's picture shows it
+        // A menu's own panel inside its window (points from each edge). macOS 27 draws menus in
+        // a window far bigger than the menu, for its glass shadow; the rest is see-through.
+        int trim_l = 0, trim_t = 0, trim_r = 0, trim_b = 0;
+        bool trim_known = false;
+        int raw_x = 0, raw_y = 0, raw_w = 0, raw_h = 0, raw_layer = 0;   // bounds and layer as macOS lists them
         int covered_rects = -1;   // diagnostics: rects masked in its last rendered frame          // consecutive window lists without it (activation blips)
     };
 
@@ -152,6 +157,9 @@ private:
                           std::set<uint32_t>& shown, std::set<uint32_t>& redo);
     struct Rc { int x0, y0, x1, y1; };
     static std::vector<Rc> covering(const GuestWin& g, const std::vector<GuestWin>& list, double sx, double sy, int px, int py, int pw, int ph);
+    // The app's own windows above this one that Windows shows apart: never kept as its own pixels.
+    static std::vector<Rc> own_popups(const GuestWin& g, const std::vector<GuestWin>& list, double sx, double sy, int px, int py, int pw, int ph);
+    static bool wants_trim(const GuestWin& g);
     // For picture_proof.hpp: lists received from macOS, and how many of them changed something.
     std::atomic<uint64_t> reports_{0}, list_changes_{0};
     std::map<uint32_t, PictureProof> proofs_;     // capture thread
@@ -188,6 +196,7 @@ private:
     // !app_layer() path treats it as one.
     static constexpr int kPopupLayer = 101;
     std::atomic<uint64_t> focused_host_id_{0};   // the app window Windows has focused
+    std::atomic<int64_t> host_focus_ms_{0};       // when Windows last focused one
     int menubar_x0_ = 0, menubar_x1_ = 0, menubar_h_ = 0;   // app menus in the runtime, points (mu_)
     std::pair<int, int> menubar_off_{0, 0};       // host = runtime + this, for the bar and its menus (mu_)
     uint32_t menubar_pid_ = 0;                     // app whose bar is shown, 0 = hidden (mu_)
@@ -206,6 +215,7 @@ private:
     void input_loop();
     void apply_window_list(const std::string& line);
     void sync_host_window(GuestWin& g);
+    void restack_host_windows();   // (mu_ held)
     bool lookup(uint64_t host_id, GuestWin& out) const;
     bool focus_guest_window(const GuestWin& window, bool pointer_click = false, int x = 0, int y = 0);
     void queue_events(const std::string& events_json, bool urgent = true);
@@ -307,6 +317,7 @@ private:
     std::atomic<uint32_t> raised_wid_{0};        // and which one
     std::string order_sig_;                       // (guarded by mu_)
     std::string stack_sig_;                       // (guarded by mu_)
+    std::string guest_order_sig_;                 // app windows bottom to top, as last restacked (mu_)
     std::string trim_report_;   // last output of the runtime profile script
     // Once, after setup: macOS is up and answering, so the installer is no longer needed.
     // Deletes its leftovers inside macOS and the installer images on Windows (~19 GB).
@@ -345,6 +356,7 @@ private:
     std::atomic<uint32_t> last_raise_pid_{0};
     std::atomic<uint32_t> suppressed_buttons_{0};
     float wheel_remainder_ = 0; // host UI thread; retain precise touchpad deltas
+    float hwheel_remainder_ = 0;  // the same for sideways scrolling
     int screen_w_ = 1920, screen_h_ = 1080;               // runtime screen, points
 
     struct Frame { int w = 0, h = 0; std::vector<uint8_t> px; };

@@ -155,7 +155,7 @@ function bid(pid) {
   if (a && a.executableURL && !a.executableURL.isNil() && ObjC.unwrap(a.executableURL.lastPathComponent) === "talagentd") b = "__WSM_RESTORE_PLACEHOLDER__";
   if (b) bundles[pid] = b; return b;
 }
-var last = "", n = 0, lastSetup = null;
+var last = "", n = 0, lastSetup = null, iter = 0;
 // Each line that says something about the windows carries the time before macOS was asked
 // (report_clock.hpp): "T" means no window came, went or changed places since the last list.
 var info0 = $.NSProcessInfo.processInfo;
@@ -278,6 +278,9 @@ while (true) {
   var s = r.join(";");
   if (s != last) changed = t;
   if (s != last || ++n % 80 == 0) { out("W " + t + " " + s); last = s; } else out("K " + t);
+  // Some memory of each list stays behind all the same (~3.5 MB a minute at 20 lists a second, #219):
+  // a fresh reporter takes over after this many. WSM starts it without dropping any window.
+  if (++iter >= 12000) { out("R"); break; }
   tellPointer(t);
   delay(desk ? 0.05 : rest);
 }
@@ -1008,7 +1011,10 @@ void WindowStreamer::set_full_desktop(bool on) {
 
 void WindowStreamer::start() {
     if (running_.exchange(true)) return;
-    std::filesystem::create_directories(root_ + "\\cache\\tmp");
+    // Never the throwing overload: with cache (or cache\tmp) a junction to a drive that is gone it
+    // threw, and wsmd ended at every start before it could say why (#148).
+    std::error_code dir_ec;
+    std::filesystem::create_directories(root_ + "\\cache\\tmp", dir_ec);
     watch_thread_ = std::thread(&WindowStreamer::watch_loop, this);
     capture_thread_ = std::thread(&WindowStreamer::capture_loop, this);
     menubar_thread_ = std::thread(&WindowStreamer::menubar_loop, this);
@@ -1042,7 +1048,7 @@ std::string WindowStreamer::debug_json() const {
     for (auto& [wid, g] : wins_) {
         o << (first ? "" : ",") << "{\"wid\":" << wid << ",\"pid\":" << g.pid << ",\"layer\":" << g.layer << ",\"z\":" << g.z
           << ",\"x\":" << g.x << ",\"y\":" << g.y << ",\"w\":" << g.w << ",\"h\":" << g.h << ",\"missing\":" << g.missing << ",\"covered\":" << g.covered_rects
-          << ",\"bundle\":\"" << g.bundle << "\",\"identity_sent\":" << (g.created ? "true" : "false") << "}";
+          << ",\"menu\":" << (g.menubar_child ? 1 : 0) << ",\"trim\":" << g.trim_l << ",\"bundle\":\"" << g.bundle << "\",\"identity_sent\":" << (g.created ? "true" : "false") << "}";
         first = false;
     }
     o << "]";
@@ -1141,6 +1147,7 @@ void WindowStreamer::watch_loop() {
         CloseHandle(p.in_w); p.in_w = nullptr;
 
         std::string acc, last_list;
+        bool handover = false;   // the reporter asked to be replaced ("R"): keep the windows
         char buf[8192];
         DWORD n = 0;
         int64_t last_output = now_ms(); bool received_output = false;
@@ -1184,6 +1191,7 @@ void WindowStreamer::watch_loop() {
                     cap_kick_.store(true);
                     cap_cv_.notify_one();
                 };
+                if (line == "R") { handover = true; continue; }
                 if (line.rfind("S ", 0) == 0) {
                     int w = 0, h = 0;
                     if (std::sscanf(line.c_str() + 2, "%d %d", &w, &h) == 2 && w > 0 && h > 0) {
@@ -1264,6 +1272,14 @@ void WindowStreamer::watch_loop() {
                     heard();
                 }
             }
+        }
+        if (handover && running_.load()) {
+            // A planned replacement: the windows stay as they are and the next reporter starts now.
+            watch_proc_ = nullptr;
+            WaitForSingleObject(p.process, 2000);
+            TerminateProcess(p.process, 0);
+            close_proc(p);
+            continue;
         }
         watching_.store(false);
         setup_detection_known_.store(false);
@@ -1474,6 +1490,7 @@ void WindowStreamer::apply_window_list(const std::string& reported) {
         if (it == wins_.end()) {
             wins_[wid] = s;
             wins_[wid].seen_ms = now_ms();
+            wins_[wid].raw_x = s.x; wins_[wid].raw_y = s.y; wins_[wid].raw_w = s.w; wins_[wid].raw_h = s.h; wins_[wid].raw_layer = s.layer;
             // Menus of the bar's app that hang from the menu bar (moving along the bar opens the
             // next one without a click), their submenus, and anything right after a click on
             // the bar belong under WSM's bar. Placed by the app's window offset instead, the
@@ -1488,8 +1505,12 @@ void WindowStreamer::apply_window_list(const std::string& reported) {
             if (s.bundle == "com.apple.iphonesimulator" && app_layer(s.layer)) tune_simulators();
         } else {
             GuestWin& g = it->second;
-            bool moved = g.x != s.x || g.y != s.y || g.w != s.w || g.h != s.h;
-            g.x = s.x; g.y = s.y; g.w = s.w; g.h = s.h; g.layer = s.layer; g.z = s.z; g.parent = s.parent;
+            const bool raw_moved = g.raw_x != s.x || g.raw_y != s.y || g.raw_w != s.w || g.raw_h != s.h;
+            if (raw_moved) { g.trim_known = false; g.trim_l = g.trim_t = g.trim_r = g.trim_b = 0; }
+            g.raw_x = s.x; g.raw_y = s.y; g.raw_w = s.w; g.raw_h = s.h; g.raw_layer = s.layer;
+            const int nx = s.x + g.trim_l, ny = s.y + g.trim_t, nw = s.w - g.trim_l - g.trim_r, nh = s.h - g.trim_t - g.trim_b;
+            const bool moved = g.x != nx || g.y != ny || g.w != nw || g.h != nh;
+            g.x = nx; g.y = ny; g.w = nw; g.h = nh; g.layer = s.layer; g.z = s.z; g.parent = s.parent;
             if (moved) { g.last_hash = 0; g.changed_ms = now_ms(); changed.insert(wid); }
             // An app still launching reports no bundle ID with its first window (macOS has not
             // registered it yet): its taskbar button had no icon and no group of its own for
@@ -1531,7 +1552,31 @@ void WindowStreamer::apply_window_list(const std::string& reported) {
     for (const bool owned : {false, true})
         for (const uint32_t wid : changed)
             if (auto it = wins_.find(wid); it != wins_.end() && (it->second.owner_wid != 0) == owned) sync_host_window(it->second);
+    if (!disconnected) restack_host_windows();
     if (!disconnected) leave_native_fullscreen();
+}
+
+// macOS put another app in front by itself (an app opening a window, one quitting, a Dock or
+// Command-Tab switch inside the runtime): Windows kept the old stacking, so the window macOS now
+// covers stayed on top, showing the parts it no longer has as frozen or grey. Its app windows
+// follow macOS's order, and the front one takes the focus while WSM has it. Not while a switch
+// the user made on Windows is still reaching macOS, and not within one app: there Windows' own
+// order stands (the window the user picked).
+void WindowStreamer::restack_host_windows() {
+    std::vector<std::pair<int, uint32_t>> order;
+    for (const auto& [wid, g] : wins_)
+        if (wid != kMenuBarWid && app_layer(g.layer) && !g.menubar_child && g.hosted && g.missing == 0)
+            order.push_back({g.z, wid});
+    std::sort(order.begin(), order.end());
+    std::string sig;
+    for (const auto& [z, wid] : order) sig += std::to_string(wid) + ",";
+    if (sig == guest_order_sig_) return;
+    guest_order_sig_ = sig;
+    const int64_t t = now_ms();
+    if (order.empty() || t - host_focus_ms_.load() < 1500 || t - last_raise_ms_.load() < 1500) return;
+    std::vector<uint64_t> ids;
+    for (const auto& [z, wid] : order) ids.push_back(kIdBase | wid);
+    compositor_.restack(std::move(ids), true);
 }
 
 // Caller holds mu_.
@@ -1724,7 +1769,7 @@ void WindowStreamer::vnc_loop() {
         vnc_sock_ = static_cast<uintptr_t>(s);
 
         bool ok = true;
-        uint8_t b[64];
+        uint8_t b[256];   // the server's list of security types alone can be 255 bytes
         // Handshake: RFB 3.8, no authentication (the server listens on localhost only).
         ok = ok && sock_read(s, b, 12) && std::memcmp(b, "RFB ", 4) == 0 && sock_write(s, "RFB 003.008\n", 12);
         uint8_t ntypes = 0;
@@ -1735,7 +1780,8 @@ void WindowStreamer::vnc_loop() {
         ok = ok && sock_write(s, &shared, 1) && sock_read(s, b, 24);
         int w = ok ? be16(b) : 0, h = ok ? be16(b + 2) : 0;
         uint32_t name_len = ok ? be32(b + 20) : 0;
-        std::vector<uint8_t> name(name_len);
+        ok = ok && name_len <= 4096;   // QEMU's is a few bytes; anything else isn't our VNC server
+        std::vector<uint8_t> name(ok ? name_len : 0);
         ok = ok && (name_len == 0 || sock_read(s, name.data(), name_len));
         // 32-bit little-endian true colour with red at bit 16: bytes arrive as B,G,R,X.
         const uint8_t setfmt[20] = {0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0};
@@ -1813,8 +1859,10 @@ void WindowStreamer::vnc_loop() {
             } else if (type == 2) {                            // Bell
             } else if (type == 3) {                            // ServerCutText
                 if (!sock_read(s, b, 7)) break;
-                std::vector<uint8_t> skip(be32(b + 3));
-                if (!skip.empty() && !sock_read(s, skip.data(), skip.size())) break;
+                // Skip the text in pieces: its length comes from the server and can be up to 4 GB.
+                uint32_t left = be32(b + 3);
+                while (left > 0 && sock_read(s, b, std::min<uint32_t>(left, sizeof(b)))) left -= std::min<uint32_t>(left, sizeof(b));
+                if (left > 0) break;
             } else break;
         }
         vnc_live_.store(false);
@@ -1822,6 +1870,25 @@ void WindowStreamer::vnc_loop() {
         closesocket(s);
         for (int i = 0; i < 10 && running_.load(); ++i) Sleep(100);
     }
+}
+
+// A menu whose own panel inside its window isn't known yet (see trim_l). Only what macOS itself calls a
+// menu: sheets and popovers get kPopupLayer here, and their margins are their own.
+bool WindowStreamer::wants_trim(const GuestWin& g) {
+    return g.wid != kMenuBarWid && (g.menubar_child || g.raw_layer == 101) && !g.trim_known;
+}
+
+std::vector<WindowStreamer::Rc> WindowStreamer::own_popups(const GuestWin& g, const std::vector<GuestWin>& list, double sx, double sy,
+                                                           int px, int py, int pw, int ph) {
+    std::vector<Rc> own;
+    for (const GuestWin& w2 : list) {
+        // One without a Windows window is shown by this window's picture, so it stays in it.
+        if (w2.wid == g.wid || w2.z <= g.z || w2.wid == kMenuBarWid || w2.pid != g.pid || w2.menubar_child || !w2.hosted) continue;
+        const int x0 = std::max(static_cast<int>(w2.x * sx) - px, 0), y0 = std::max(static_cast<int>(w2.y * sy) - py, 0);
+        const int x1 = std::min(static_cast<int>((w2.x + w2.w) * sx) - px, pw), y1 = std::min(static_cast<int>((w2.y + w2.h) * sy) - py, ph);
+        if (x0 < x1 && y0 < y1) own.push_back({x0, y0, x1, y1});
+    }
+    return own;
 }
 
 // Parts of a window that other windows cover inside the runtime (in its own pixels).
@@ -1978,12 +2045,17 @@ void WindowStreamer::present_from_gpu(const std::vector<GuestWin>& list, const s
         const auto [px, py, pw, ph] = area_of(g, sx, sy, fw, fh);
         if (pw <= 0 || ph <= 0) continue;
         if (holds_picture(g, list, shown.count(g.wid) != 0, user_resizing)) { redo.insert(g.wid); continue; }
+        // A new menu waits a moment until its panel was found (capture_loop), instead of showing
+        // what lies behind its see-through margin first.
+        if (wants_trim(g) && !shown.count(g.wid) && now_ms() - g.seen_ms < 400) { redo.insert(g.wid); continue; }
         const auto cover = user_resizing ? covering(g, every, sx, sy, px, py, pw, ph) : covering_lately(g, every, sx, sy, px, py, pw, ph);
         std::vector<compositor::RootlessCompositor::PixelRect> under;
         for (const auto& c : cover) under.push_back({c.x0, c.y0, c.x1, c.y1});
+        std::vector<compositor::RootlessCompositor::PixelRect> own;
+        for (const auto& c : own_popups(g, every, sx, sy, px, py, pw, ph)) own.push_back({c.x0, c.y0, c.x1, c.y1});
         const float radius = fullscreen.count(g.wid) ? 0.0f : static_cast<float>((app_layer(g.layer) ? 24.0 : 8.0) * std::min(sx, sy));
         bool waiting = false;
-        if (!compositor_.present_screen(kIdBase | g.wid, {px, py, px + pw, py + ph}, under, radius, [&](bool fresh, bool other) {
+        if (!compositor_.present_screen(kIdBase | g.wid, {px, py, px + pw, py + ph}, under, own, radius, [&](bool fresh, bool other) {
                 using Keep = compositor::RootlessCompositor::Keep;
                 auto& proof = proofs_[g.wid];
                 if (fresh) proof.reset();
@@ -2015,6 +2087,7 @@ void WindowStreamer::capture_loop() {
     // Per window: pixels known to be its own (taken only while the stack was settled). Covered
     // parts are filled from here, so another app's pixels can never get stuck in a window.
     std::map<uint32_t, std::vector<uint8_t>> clean, candidate;
+    int64_t seen_stack_change = 0;
     std::set<uint32_t> redo;                          // shown while unsettled: render again once settled
     std::set<uint32_t> gpu_shown, gpu_redo;
     // Without the GPU: pictures that wait until later window lists confirm what is in them, as in
@@ -2044,6 +2117,13 @@ void WindowStreamer::capture_loop() {
         for (auto it = waiting.begin(); it != waiting.end();) it = alive(it->first) ? std::next(it) : waiting.erase(it);
         remember_list(every);
         const bool settled = now_ms() - stack_changed_ms_.load() > 250;
+        // The stack changed: every window is drawn again once it settles, with the new parts
+        // covered. A frame shown before the list caught up (the app now in front already on
+        // screen, still listed behind) otherwise stayed up while nothing else moved (#248).
+        if (const int64_t sc = stack_changed_ms_.load(); sc != seen_stack_change) {
+            seen_stack_change = sc;
+            for (auto& g : list) redo.insert(g.wid);
+        }
         {
             std::lock_guard<std::mutex> lk(frame_mu_);
             for (auto it = frames_by_win_.begin(); it != frames_by_win_.end();)
@@ -2079,7 +2159,8 @@ void WindowStreamer::capture_loop() {
             unread = unread || screen_changed_.load();
             present_from_gpu(list, every, full, resizing, gpu_shown, gpu_redo);
             bool read = false;
-            if (unread && now_ms() - last_read >= 200) {
+            const bool menu_waits = std::any_of(list.begin(), list.end(), [](const GuestWin& g) { return wants_trim(g) && now_ms() - g.seen_ms < 400; });
+            if ((unread || menu_waits) && now_ms() - last_read >= (menu_waits ? 40 : 200)) {
                 std::lock_guard<std::mutex> lk(fb_mu_);
                 if (compositor_.read_screen(fb_, fb_w_, fb_h_)) { read = true; unread = false; last_read = now_ms(); }
             }
@@ -2193,6 +2274,9 @@ void WindowStreamer::capture_loop() {
             // Those pixels belong to the other app; they're masked below.
             const bool at_once = gpu || user_resizing;
             const auto cover = at_once ? covering(g, every, sx, sy, px, py, pw, ph) : covering_lately(g, every, sx, sy, px, py, pw, ph);
+            // The app's own windows and pop-ups with a Windows window of their own above it (shown as they are, but
+            // never kept as this window's own pixels).
+            const auto own = own_popups(g, every, sx, sy, px, py, pw, ph);
             {
                 std::lock_guard<std::mutex> lk(mu_);
                 if (auto wi = wins_.find(g.wid); wi != wins_.end()) wi->second.covered_rects = static_cast<int>(cover.size());
@@ -2208,12 +2292,61 @@ void WindowStreamer::capture_loop() {
                 uint8_t* d = &o.px[row * stride];
                 for (int c = 0; c < pw; ++c, r += 3, d += 4) { d[0] = r[2]; d[1] = r[1]; d[2] = r[0]; d[3] = 255; }
             }
-            if (!cover.empty()) {
+            // A menu from WSM's bar: find its panel inside its window once (see trim_l). The panel
+            // is the one colour that fills most of the middle; columns and rows where that colour
+            // is common are the panel's. Outside it lay whatever was behind (Terminal's text).
+            if (wants_trim(g) && pw > 40 && ph > 40) {
+                std::map<uint32_t, int> hist;
+                for (int row = ph * 3 / 10; row < ph * 7 / 10; row += 2)
+                    for (int c = pw * 3 / 10; c < pw * 7 / 10; c += 2) {
+                        const uint8_t* q = &o.px[(static_cast<size_t>(row) * pw + c) * 4];
+                        hist[q[0] | (q[1] << 8) | (q[2] << 16)]++;
+                    }
+                uint32_t bg = 0; int best = 0;
+                for (auto& [k, n] : hist) if (n > best) { best = n; bg = k; }
+                auto panel_px = [&](int c, int row) {
+                    const uint8_t* q = &o.px[(static_cast<size_t>(row) * pw + c) * 4];
+                    return std::abs(q[0] - static_cast<int>(bg & 255)) <= 8 && std::abs(q[1] - static_cast<int>((bg >> 8) & 255)) <= 8 &&
+                           std::abs(q[2] - static_cast<int>((bg >> 16) & 255)) <= 8;
+                };
+                std::vector<int> col(pw, 0), rowc(ph, 0);
+                for (int row = 0; row < ph; ++row)
+                    for (int c = 0; c < pw; ++c)
+                        if (panel_px(c, row)) { col[c]++; rowc[row]++; }
+                const int cmax = *std::max_element(col.begin(), col.end()), rmax = *std::max_element(rowc.begin(), rowc.end());
+                int l = 0, r = pw - 1, t = 0, b = ph - 1;
+                while (l < r && col[l] * 10 < cmax * 4) ++l;
+                while (r > l && col[r] * 10 < cmax * 4) --r;
+                while (t < b && rowc[t] * 10 < rmax * 4) ++t;
+                while (b > t && rowc[b] * 10 < rmax * 4) --b;
+                std::lock_guard<std::mutex> lk(mu_);
+                if (auto wi = wins_.find(g.wid); wi != wins_.end() && wi->second.raw_w == g.raw_w && wi->second.raw_h == g.raw_h) {
+                    GuestWin& m = wi->second;
+                    m.trim_known = true;
+                    // Only a clear frame of see-through margin is cut (a menu over a page of
+                    // its own colour shows as it was).
+                    const int cy = static_cast<int>(-std::min(m.raw_y, 0) * sy);   // rows cut off above the screen
+                    const int tl = static_cast<int>(l / sx), tr = static_cast<int>((pw - 1 - r) / sx);
+                    const int tt = static_cast<int>((t + cy) / sy), tb = static_cast<int>((ph - 1 - b) / sy);
+                    // The margin is the same on every side (75 points on 27.2): a side whose
+                    // background matched the menu (Safari's white page beside it) reads as
+                    // none, so the widest side found stands for all four.
+                    const int mg = std::max({tl, tr, tt, tb});
+                    if (mg > 6 && 3 * mg < std::min(m.raw_w, m.raw_h)) {
+                        m.trim_l = m.trim_r = m.trim_t = m.trim_b = mg;
+                        m.x = m.raw_x + mg; m.y = m.raw_y + mg; m.w = m.raw_w - 2 * mg; m.h = m.raw_h - 2 * mg;
+                        sync_host_window(m);
+                    }
+                }
+                redo.insert(g.wid); gpu_redo.insert(g.wid);
+                continue;   // next round crops the panel alone
+            }
+            auto pit = clean.find(g.wid);
+            const bool have_prev = pit != clean.end() && pit->second.size() == o.px.size();
+            uint8_t fill[4] = {236, 236, 236, 255};
+            if (!cover.empty() || (!own.empty() && !have_prev)) {
                 // Keep this window's own last pixels there; never seen yet: its own background
                 // (most common colour of a row through its uncovered content).
-                auto pit = clean.find(g.wid);
-                const bool have_prev = pit != clean.end() && pit->second.size() == o.px.size();
-                uint8_t fill[4] = {236, 236, 236, 255};
                 if (!have_prev) {
                     std::map<uint32_t, int> hist;
                     for (int row = std::min(ph - 1, 60); row < ph; row += std::max(1, ph / 16))
@@ -2228,6 +2361,8 @@ void WindowStreamer::capture_loop() {
                     for (auto& [k, n] : hist)
                         if (n > best) { best = n; fill[0] = k & 255; fill[1] = (k >> 8) & 255; fill[2] = (k >> 16) & 255; }
                 }
+            }
+            if (!cover.empty()) {
                 for (auto& rc : cover)
                     for (int row = rc.y0; row < rc.y1; ++row) {
                         uint8_t* d = &o.px[(static_cast<size_t>(row) * pw + rc.x0) * 4];
@@ -2242,8 +2377,19 @@ void WindowStreamer::capture_loop() {
                 if (auto ca = candidate.find(g.wid); ca == candidate.end() || ca->second.size() != o.px.size()) proof.reset();
                 const uint64_t reports = reports_.load();
                 const auto step = proof.next(reports, list_changes_.load(), now_ms() - stack_changed_ms_.load());
-                if (step == PictureProof::Step::Promote) clean[g.wid].swap(candidate[g.wid]);
-                if (step == PictureProof::Step::Promote || step == PictureProof::Step::Take) candidate[g.wid] = o.px;
+                if (step == PictureProof::Step::Promote || step == PictureProof::Step::Take) {
+                    // Its own pop-ups are kept out: Safari's address suggestions came back inside
+                    // Safari wherever another app covered it, after they had closed (upstream #248).
+                    std::vector<uint8_t> keep = o.px;
+                    for (const auto& rc : own)
+                        for (int row = rc.y0; row < rc.y1; ++row) {
+                            const size_t at = (static_cast<size_t>(row) * pw + rc.x0) * 4, n = static_cast<size_t>(rc.x1 - rc.x0) * 4;
+                            if (have_prev) std::memcpy(&keep[at], &pit->second[at], n);
+                            else for (size_t i = 0; i < n; i += 4) std::memcpy(&keep[at + i], fill, 4);
+                        }
+                    if (step == PictureProof::Step::Promote) clean[g.wid].swap(candidate[g.wid]);
+                    candidate[g.wid] = std::move(keep);
+                }
             }
             prev_geom[g.wid] = geom;
             outs.push_back(std::move(o));
@@ -2475,19 +2621,28 @@ bool WindowStreamer::on_scroll(const proto::InputScrollEvent& ev) {
     release_held_input(false);
     if (!focus_guest_window(g, true, g.x + ev.x, g.y + ev.y)) return true;
     queue_abs(g.x + ev.x, g.y + ev.y);
-    wheel_remainder_ += ev.delta_y;
-    int steps = static_cast<int>(wheel_remainder_);
-    wheel_remainder_ -= steps;
+    // Sideways scrolling: QEMU's USB tablet has one wheel only (no AC Pan), and macOS scrolls
+    // sideways for Shift + wheel. Windows' "right" is the wheel's "down" with Shift held.
+    const bool sideways = ev.delta_x != 0.0f && ev.delta_y == 0.0f;
+    float& remainder = sideways ? hwheel_remainder_ : wheel_remainder_;
+    remainder += sideways ? -ev.delta_x : ev.delta_y;
+    int steps = static_cast<int>(remainder);
+    remainder -= steps;
     if (steps == 0) return true;
-    const char* b = steps > 0 ? "wheel-up" : "wheel-down";
-    // One queued item per wheel message; the input thread merges notches into few HID reports.
-    std::string events = "W";
-    for (int i = 0; i < std::abs(steps); ++i) {
-        if (i) events += ',';
-        events += std::string("{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"") + b +
-                  "\"}},{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"" + b + "\"}}";
+    bool add_shift = false;
+    if (sideways) {
+        std::lock_guard<std::mutex> lk(held_mu_);
+        add_shift = !held_keys_.count("shift") && !held_keys_.count("shift_r");
     }
-    queue_events(events);
+    // The input thread waits for the keyboard's report before the wheel's, and back (InputCadence).
+    if (add_shift) queue_events("E{\"type\":\"key\",\"data\":{\"down\":true,\"key\":{\"type\":\"qcode\",\"data\":\"shift\"}}}");
+    const char* b = steps > 0 ? "wheel-up" : "wheel-down";
+    // One queued item, and one HID report, per notch: macOS barely scrolls for a report that
+    // carries several (see synchronized_input_batches).
+    for (int i = 0; i < std::abs(steps); ++i)
+        queue_events(std::string("W{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"") + b +
+                     "\"}},{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"" + b + "\"}}");
+    if (add_shift) queue_events("E{\"type\":\"key\",\"data\":{\"down\":false,\"key\":{\"type\":\"qcode\",\"data\":\"shift\"}}}");
     return true;
 }
 
@@ -2896,7 +3051,7 @@ bool WindowStreamer::on_window_action(const proto::WindowActionEvent& ev) {
     if (!lookup(ev.window_id, g)) return (ev.window_id & kIdBase) != 0;
     if (ev.action == static_cast<uint32_t>(proto::WindowActionKind::Focus)) {
         release_held_input(false);
-        if (app_layer(g.layer)) focused_host_id_.store(ev.window_id);
+        if (app_layer(g.layer)) { focused_host_id_.store(ev.window_id); host_focus_ms_.store(now_ms()); }
     }
     if (ev.action == static_cast<uint32_t>(proto::WindowActionKind::Focus) && app_layer(g.layer) && !g.bundle.empty()) {
         // A real pointer press can focus naturally; injecting another click first

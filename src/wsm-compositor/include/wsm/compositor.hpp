@@ -80,12 +80,14 @@ public:
     void detach_screen();
     bool screen_size(int& width, int& height) const;      // false: no GPU path, or no picture yet
     // Shows `from` (screen pixels). `covered` (in the window's pixels) belongs to other windows and
-    // keeps what this one last showed there. `keep` says what becomes of this picture
+    // keeps what this one last showed there. `own`: the app's own pop-ups above it, shown as they are
+    // but left out of the kept picture. `keep` says what becomes of this picture
     // (picture_proof.hpp): called when it is drawn, with `fresh` if the window starts from nothing
     // and `other` if it isn't the picture shown before. Only pictures that arrived up to `until` (ms of the
     // steady clock) are shown, and never an older one than before: `waiting` says that newer ones are still to come.
     enum class Keep { Nothing, Take, Promote };
-    bool present_screen(uint64_t window_id, const PixelRect& from, const std::vector<PixelRect>& covered, float radius,
+    bool present_screen(uint64_t window_id, const PixelRect& from, const std::vector<PixelRect>& covered,
+                        const std::vector<PixelRect>& own, float radius,
                         const std::function<Keep(bool fresh, bool other)>& keep, int64_t until, bool& waiting);
     int64_t next_picture_ms(int64_t after) const;         // see screen_source.hpp
     // The pointer over app windows: one of Windows' own (IDC_...), or a picture (BGRA, not premultiplied).
@@ -128,6 +130,11 @@ public:
     bool window_screen_rect(uint64_t window_id, int& left, int& top, int& right, int& bottom) const;
     // Puts an app window into Windows fullscreen or takes it out (as its green button does).
     void set_fullscreen(uint64_t window_id, bool on);
+    // Stacks these app windows (bottom first) above WSM's other windows, as macOS stacks them,
+    // without moving them above windows of other Windows apps. With `activate`, and a WSM window
+    // in the foreground, the last one takes the focus. Nothing changes when WSM's top window is
+    // already of the last one's app.
+    void restack(std::vector<uint64_t> bottom_to_top, bool activate);
 
 private:
     struct Impl;

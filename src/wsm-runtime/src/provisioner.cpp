@@ -128,6 +128,12 @@ std::string Provisioner::to_json() const {
 
 // ---------------------------------------------------------------- discovery
 
+// path::string() throws for a character outside the ANSI code page (a Chinese folder name on a
+// Western Windows); reims-ctl gets the path in an ANSI command line, so such a path can't be used.
+static bool ansi_path(const fs::path& p, std::string& out) {
+    try { out = p.string(); return true; } catch (...) { return false; }
+}
+
 ProvPlan Provisioner::plan() const {
     ProvPlan p;
     const auto whpx = wsm::core::probe_whpx(true);
@@ -138,11 +144,12 @@ ProvPlan Provisioner::plan() const {
     std::error_code ec;
     fs::path inst = fs::path(root_) / "runtime" / "reims-ctl" / "installers";
     for (auto& e : fs::directory_iterator(inst, ec)) {
-        auto n = e.path().filename().string();
+        std::string n, full;
+        if (!ansi_path(e.path().filename(), n) || !ansi_path(e.path(), full)) continue;
         // A complete offline installer image is 13-20 GB; a partial download ends in .part.
         if (n.find("-offline-installer.img") != std::string::npos && n.find(".part") == std::string::npos &&
             e.file_size(ec) > 10ull * 1000 * 1000 * 1000) {
-            p.reuse_installer = true; p.installer_path = e.path().string();
+            p.reuse_installer = true; p.installer_path = full;
             if (n.rfind("macOS-", 0) == 0) {
                 auto rest = n.substr(6);
                 auto dash = rest.find('-');
@@ -157,11 +164,12 @@ ProvPlan Provisioner::plan() const {
         while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
         if (!line.empty()) {
             const fs::path external = fs::u8path(line);
-            const auto name = external.filename().string();
-            if (name.find("-offline-installer.img") != std::string::npos && fs::is_regular_file(external, ec) &&
+            std::string name, full;
+            if (ansi_path(external, full) && ansi_path(external.filename(), name) &&
+                name.find("-offline-installer.img") != std::string::npos && fs::is_regular_file(external, ec) &&
                 fs::file_size(external, ec) > 10ull * 1000 * 1000 * 1000) {
                 p.reuse_installer = true;
-                p.installer_path = external.string();
+                p.installer_path = full;
                 if (name.rfind("macOS-", 0) == 0) {
                     auto rest = name.substr(6);
                     auto dash = rest.find('-');
@@ -363,7 +371,8 @@ uint64_t Provisioner::disk_bytes() const {
 
 bool Provisioner::screen_dump(std::vector<uint8_t>& rgb, int& w, int& h) const {
     std::string ppm = root_ + "\\cache\\tmp\\prov_screen.ppm", err;
-    fs::create_directories(root_ + "\\cache\\tmp");
+    std::error_code dir_ec;   // unreachable (#148): the screendump fails below instead of throwing
+    fs::create_directories(root_ + "\\cache\\tmp", dir_ec);
     if (!wsm::core::QmpUnixClient(vm_dir_ + "\\qmp.sock").capture_screendump_ppm(ppm, err)) return false;
     std::ifstream f(ppm, std::ios::binary);
     std::string magic; int maxv = 0;
@@ -591,7 +600,7 @@ void Provisioner::apply_install_io_profile() {
     const std::string toml = read_all(vm_dir_ + "\\vm.toml");
     if (toml.find("wsmpayload") != std::string::npos || toml.find("wsm-cap.sock") != std::string::npos) return;
     if (toml.find("cache.no-flush=on") != std::string::npos) return;
-    reims("set " + vm_ + " --extra-args \"-set drive.disk.l2-cache-size=32M -set drive.disk.cache.no-flush=on\"");
+    reims("set " + vm_ + " --extra-args \"-set drive.disk.l2-cache-size=32M -set drive.disk.cache.no-flush=on" + wsm_base_extra_args(vm_dir_) + "\"");
 }
 
 bool Provisioner::step_boot_recovery(bool* setup_detected) {
@@ -773,11 +782,10 @@ bool Provisioner::step_wait_first_boot() {
     int quiet_since = -1;           // the disk image has not grown since
     uint64_t last_size = disk_bytes();
     int last_trace_slot = -1;
-    int dark_since = -1;            // the screen has stayed dark (< 5 % lit) since
     // A retry that finds macOS already fully written needs no long wait to tell a black first
     // boot from a running install: 10 minutes instead of 45.
     const int dark_limit = (disk_bytes() >= 36000000000ull ? 10 * 60 : 45 * 60) * slow_;
-    uint64_t dark_size = 0;         // disk size when it went dark
+    DarkFirstBoot dark;             // the screen has stayed dark (< 5 % lit) with the disk quiet since
     for (int t = 0; t < 4 * 3600 * slow_;) {
         if (!first_poll) {
             const int interval = t < 180 ? 5 : 10;
@@ -820,10 +828,7 @@ bool Provisioner::step_wait_first_boot() {
             // fully written (>= 36 GB) and the screen has stayed dark for 45 minutes with the disk
             // barely growing, continue with the account setup from Recovery; SSH proves the result.
             const bool dark_now = total && lit * 20 < total;
-            if (!dark_now) dark_since = -1;
-            else if (dark_since < 0) { dark_since = t; dark_size = size_now; }
-            if (dark_now && t - dark_since >= dark_limit && size_now >= 36000000000ull &&
-                size_now < dark_size + 100000000ull) {
+            if (dark.update(dark_now, t, size_now, dark_limit)) {
                 log("first boot shows no picture for " + std::to_string(dark_limit / 60) + " min with macOS written (" + std::to_string(size_now / 1000000000ull) +
                     " GB); continuing with account setup from Recovery");
                 std::error_code ec;
@@ -1224,7 +1229,7 @@ bool Provisioner::step_first_boot_setup() {
     // macOS is at the read-only Setup Assistant Country screen, which ignores ACPI shutdown;
     // force-stopping here avoids a 90 s ACPI timeout before Recovery starts.
     reims("stop " + vm_ + " --force");
-    if (reims("set " + vm_ + " --extra-args \"" + payload_extra_args(dir) + "\"") != 0) {
+    if (reims("set " + vm_ + " --extra-args \"" + payload_extra_args(dir) + wsm_base_extra_args(vm_dir_) + "\"") != 0) {
         fail("WSM couldn't attach its setup files to Recovery. Save a diagnostic report.");
         return false;
     }
@@ -1296,7 +1301,8 @@ bool Provisioner::step_first_boot_setup() {
         for (auto& c : d) if (c == '\\') c = '/';
         reims("set " + vm_ + " --extra-args \"-vnc 127.0.0.1:15,display=gfx -set drive.disk.detect-zeroes=on -set drive.disk.l2-cache-size=32M"
               " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-in.sock,server=on,wait=off") +
-              " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-cap.sock,server=on,wait=off") + "\"");
+              " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-cap.sock,server=on,wait=off") +
+              wsm_base_extra_args(vm_dir_) + "\"");
     }
     std::error_code ec;
     fs::remove_all(dir, ec);   // holds the password in clear text
@@ -1331,6 +1337,7 @@ bool Provisioner::wait_for_first_sign_in() {
     int last_clicked_step = 0;
     int same_step_clicks = 0;
     int stopped_restarts = 0;
+    int gpu_stops = 0;   // stops the QEMU log puts down to the GPU
     const bool new_install = !fs::exists(root_ + "\\runtime\\config\\runtime-ready.json");
     const auto restart_marker = vm_dir_ + "\\wsm-welcome-restart";
     bool restart_attempted = fs::exists(restart_marker);
@@ -1380,6 +1387,25 @@ bool Provisioner::wait_for_first_sign_in() {
                     return false;
                 }
                 log("runtime stopped during first sign-in; starting it again (attempt " + std::to_string(stopped_restarts) + ")");
+                // The GPU driver crashing QEMU a few minutes into every start (Intel UHD 630, #250)
+                // never gets better on the GPU: after a second crash, sign in on compatible graphics.
+                {
+                    std::string tail = read_all(vm_dir_ + "\\logs\\qemu.log");
+                    if (tail.size() > (8u << 20)) tail.erase(0, tail.size() - (8u << 20));
+                    const auto fault = wsm::runtime::gpu_fault_in_log(tail);
+                    if ((fault == wsm::runtime::GpuFault::DriverCrash || fault == wsm::runtime::GpuFault::DeviceLost) &&
+                        wsm::runtime::toml_graphics(read_all(vm_dir_ + "\\vm.toml")) == "reims-vgpu" &&
+                        !fs::exists(vm_dir_ + "\\" + wsm::runtime::kRecoveryOpenCore)) {
+                        log(std::string("the GPU stopped macOS (") + wsm::runtime::gpu_fault_name(fault) + ")");
+                        if (++gpu_stops >= 2 && reims("set " + vm_ + " --graphics vmware-svga") == 0) {
+                            log("the GPU keeps stopping macOS; finishing sign-in with compatible graphics (VMware SVGA)");
+                            std::ofstream(root_ + "\\runtime\\config\\graphics-fallback.json", std::ios::trunc)
+                                << "{\"reason\":\"" << wsm::runtime::gpu_fault_name(fault) << "\",\"time\":"
+                                << static_cast<long long>(time(nullptr)) << "}\n";
+                            stopped_restarts = 0;
+                        }
+                    }
+                }
                 reims("start " + vm_);
                 welcome_since = -1;
                 ssh_stalled_since = -1;
@@ -1482,6 +1508,15 @@ bool Provisioner::wait_for_first_sign_in() {
                 }
             } else {
                 ssh_stalled_since = -1;
+                // Say why: a desktop that is up while WSM's check keeps failing (#249) showed
+                // nothing at all in the log for 20 minutes.
+                if (now_s - last_diag_log >= 60) {
+                    while (!status.empty() && (status.back() == '\n' || status.back() == '\r' || status.back() == ' ')) status.pop_back();
+                    if (status.size() > 300) status.erase(0, status.size() - 300);
+                    log("first-sign-in waiting (" + std::to_string(now_s) + " s): no answer over SSH yet" +
+                        (status.empty() ? std::string() : " (" + status + ")") + " step=" + std::to_string(static_cast<int>(current_step)));
+                    last_diag_log = now_s;
+                }
             }
         }
         if (current_step != SetupAssistantStep::Unknown && current_step == blocked_step) {

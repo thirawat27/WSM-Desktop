@@ -11,7 +11,7 @@ Use it in one of two ways, and switch in **Settings > Display**:
 - **Full desktop**: the whole system in one window or full screen, as on a Mac.
 - **App windows**: the same macOS, with each app in a Windows window of its own, with a taskbar button and a Start menu entry.
 
-It is an independent edition of [WSM by mxhm11cr](https://github.com/mxhm11cr/WSM), based on 0.2.7. [What differs](docs/DESKTOP-EDITION.md).
+It is an independent edition of [WSM by mxhm11cr](https://github.com/mxhm11cr/WSM), based on 0.2.8. [What differs](docs/DESKTOP-EDITION.md).
 
 > [!NOTE]
 > WSM-Desktop is still in development. Keep copies of documents you can't lose. Apple's licence allows macOS on Apple computers only: read it before you use WSM.
@@ -65,7 +65,7 @@ Already have WSM or WSM-Desktop? Run the installer over it. macOS, your apps and
 | [Performance](docs/PERFORMANCE.md) | Measurements, and how to make it faster |
 | [Development](docs/DEVELOPMENT.md) | Source layout, building, tests, releases |
 | [Edition differences](docs/DESKTOP-EDITION.md) | Compared with the original WSM |
-| Release notes | [1.1.0](docs/RELEASE-1.1.0.md), [1.0.1](docs/RELEASE-1.0.1.md), [1.0.0](docs/RELEASE-1.0.0.md), [WSM 0.2.7](docs/RELEASE-0.2.7.md) |
+| Release notes | [1.1.0](docs/RELEASE-1.1.0.md), [1.0.1](docs/RELEASE-1.0.1.md), [1.0.0](docs/RELEASE-1.0.0.md), [WSM 0.2.8](docs/RELEASE-0.2.8.md), [WSM 0.2.7](docs/RELEASE-0.2.7.md) |
 
 ## See it running
 

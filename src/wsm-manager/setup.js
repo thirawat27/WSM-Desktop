@@ -78,6 +78,7 @@ const VIEWS = {
       <button class="btn quiet" id="choose-storage" data-icon="folder" type="button">Choose storage location…</button>
       ${e.storage_custom ? `<button class="btn quiet" id="default-storage" data-icon="back" type="button">Use default location</button>` : ""}
       ${reuse ? "" : `<button class="btn quiet" id="choose-installer" data-icon="file" type="button" title="A macOS offline installer WSM downloaded before, on this PC or another one">Use an installer I already have…</button>`}
+      <button class="btn quiet" id="open-existing" data-icon="disk" type="button" title="A macOS runtime made by WSM before: moved from another PC or drive, or a backup">Open an existing runtime…</button>
       <p class="lede">Takes about ${e.minutes || 45} minutes. Keep using your PC meanwhile; keep it plugged in and awake.</p>
       <p class="fine">By selecting Install you agree to Apple's
         <a href="https://www.apple.com/legal/sla/" target="_blank" rel="noopener">macOS Software License Agreement</a>.
@@ -89,7 +90,7 @@ const VIEWS = {
       document.getElementById("drive-speed").appendChild(box);
     }
     // Each opens a Windows dialog or moves macOS's place; the page shows the new plan afterwards.
-    const action = (id, path, failed) => {
+    const action = (id, path, failed, done = async () => { S.env = null; await go("review"); }) => {
       const button = document.getElementById(id);
       if (!button) return;
       button.onclick = async () => {
@@ -98,7 +99,7 @@ const VIEWS = {
         button.disabled = true; button.textContent = "Waiting for your choice…";
         let result;
         try { result = await api(path, { method: "POST" }); } catch { result = { error: "WSM's background service isn't responding. Close and reopen WSM." }; }
-        if (result.ok) { S.env = null; await go("review"); return; }
+        if (result.ok) { await done(); return; }
         button.disabled = false; button.textContent = label;
         if (result.cancelled) return;
         const error = document.createElement("p"); error.id = "storage-error"; error.className = "err"; error.setAttribute("role", "alert");
@@ -109,6 +110,8 @@ const VIEWS = {
     action("default-storage", "/api/setup/storage/reset", "WSM couldn't change where macOS is stored.");
     action("choose-storage", "/api/setup/storage", "WSM couldn't change where macOS is stored.");
     action("choose-installer", "/api/setup/installer", "WSM couldn't use that installer.");
+    // The dashboard then shows it like an installed runtime, already starting.
+    action("open-existing", "/api/setup/open-existing", "WSM couldn't open that runtime.", () => { location.href = "/"; });
     if (e.drive_kind === "hdd" || e.drive_kind === "usb") {
       // macOS installs and runs from many small reads and writes: on a hard disk or USB drive
       // setup takes about twice as long and apps open far slower afterwards.
@@ -241,3 +244,21 @@ async function poll() {
   if (s.state && s.state !== "idle" && s.state !== "failed" && s.state !== "ready") { S.accepted = true; go("install"); }
   else go(location.hash === "#done" ? "done" : "welcome");
 })();
+
+// Endless animations pause while the window is hidden or in the background: each animated frame
+// redraws the whole window on the GPU (#247). One-off ones (a page or tile coming in) always run, or
+// the page would stay at their first, invisible frame. Only animations paused here are resumed.
+const motionPaused = new Set();
+function syncMotion() {
+  const still = (document.hidden || !document.hasFocus()) && !document.body.classList.contains("dropping");
+  for (const a of document.getAnimations()) {
+    if (!a.effect || a.effect.getTiming().iterations !== Infinity) continue;
+    if (still && a.playState === "running") { a.pause(); motionPaused.add(a); }
+    else if (!still && motionPaused.delete(a)) a.play();
+  }
+  if (!still) motionPaused.clear();
+}
+addEventListener("focus", syncMotion); addEventListener("blur", syncMotion);
+document.addEventListener("visibilitychange", syncMotion);
+setInterval(syncMotion, 2000);   // animations that started since (a new state, a new tile)
+syncMotion();

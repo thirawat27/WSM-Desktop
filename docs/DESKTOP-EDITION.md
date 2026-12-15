@@ -1,6 +1,6 @@
 # WSM-Desktop: what differs from WSM
 
-WSM-Desktop is an independent edition of [WSM](https://github.com/mxhm11cr/WSM) by mxhm11cr, based on 0.2.7 and under the same Apache-2.0 license. It isn't made or supported by the original project: don't report its problems there.
+WSM-Desktop is an independent edition of [WSM](https://github.com/mxhm11cr/WSM) by mxhm11cr, based on 0.2.8 and under the same Apache-2.0 license. It isn't made or supported by the original project: don't report its problems there.
 
 ## Two ways to use macOS
 
@@ -41,6 +41,7 @@ Switching back to app windows applies WSM's own macOS settings again, so changes
 | Setup | Several connections at once for Apple's downloads |
 | WSM window | New design, icons and logo |
 | Safety | Web sites can't control WSM through the browser |
+| From WSM 0.2.8 | Interface in 12 languages, opening a macOS runtime made before, sideways scrolling, menus without a see-through edge, Windows follow the order macOS gives them, macOS is shut down before a failing GPU driver uses up the memory ([all changes](RELEASE-0.2.8.md)) |
 
 ## Other changes
 

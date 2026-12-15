@@ -244,6 +244,7 @@ body.dropping .drop { opacity: 1; }
 .rail .brand-mark { width: 44px; height: 44px; margin-bottom: 18px; }
 .rail h1 { font: 600 20px/1.2 var(--display); }
 .rail p { margin-top: 4px; color: var(--mist); }
+.rail select { margin-top: 14px; }
 .steps { list-style: none; margin: 34px 0 0; padding: 0; display: grid; gap: 4px; }
 .steps li { display: flex; align-items: center; gap: 12px; height: 40px; margin: 0 -12px; padding: 0 12px; border-radius: 12px; color: var(--mist); }
 .steps li[aria-current="step"] { color: var(--chalk); font-weight: 600; background: var(--fill-2); }
