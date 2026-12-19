@@ -40,7 +40,7 @@ jobs:
       - name: Run headless tests
         run: ctest --test-dir build/ci -C Release --output-on-failure -R "^(wsm_app_sync_tests|wsm_child_process_tests|wsm_qmp_input_tests|wsm_qmp_inheritance_tests|wsm_runtime_storage_tests|wsm_macos27_tests|wsm_window_list_tests|wsm_graphics_fallback_tests|wsm_desktop_mode_tests|wsm_host_timezone_tests|wsm_api_access_tests|wsm_share_server_tests|wsm_webdav_tests|wsm_usb_bridge_tests|wsm_uvc_device_tests|wsm_download_accelerator_tests)$"
       - name: Keep the programs
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wsm-programs
           path: |
