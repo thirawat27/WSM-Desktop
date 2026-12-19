@@ -61,12 +61,16 @@ $env:WSM_ROOT = 'D:\wsm-test'
 ## Make a release
 
 1. Set the version in `src/wsm-runtime/include/wsm/version.hpp` and write `docs/RELEASE-<version>.md`.
-2. Stage the files, then build the installer with Inno Setup 6 from `packaging/wsm-setup.iss`:
-   ```powershell
-   packaging\build-release.ps1 -BinDir build\native\bin\Release -RuntimeRoot D:\WSM
-   ```
-   `WsmManager.exe` needs the WebView2 package. Without it, take the one from the `wsm-programs` artifact that CI builds for each commit on `main`.
-3. Attach `WSM-Desktop-Setup-<version>.exe` and its checksums to a GitHub release. The updater looks for that name.
+2. Try it first: run the **Release** workflow by hand (**Actions > Release > Run workflow**). It builds, tests and packages without publishing. Install the files of its `wsm-release` artifact over a copy of a real installation.
+3. Publish: push the tag `v<version>` of a commit on `main`. The same workflow makes the files again and publishes them with the notes of that version. WSM's updater looks for `WSM-Desktop-Setup-<version>.exe`.
+
+To make the files on your PC, with Inno Setup 6 and the `wsm-programs` artifact that CI builds:
+
+```powershell
+packaging\make-release.ps1 -BinDir <folder of wsm-programs>
+```
+
+QEMU, reims-ctl and the GPU kexts come from the published package of 1.1.0, checked by its SHA-256. To ship newer ones, change `$baseVersion` in that script, and the patches and notices with them.
 
 ## Follow the original project
 
