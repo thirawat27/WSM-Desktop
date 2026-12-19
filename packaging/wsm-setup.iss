@@ -1,6 +1,6 @@
-; Build with ISCC /DStageDir="..." /DMyAppVersion="1.1.1" WSM-Setup.iss
+; Build with ISCC /DStageDir="..." /DMyAppVersion="1.2.0" WSM-Setup.iss
 #ifndef MyAppVersion
-  #define MyAppVersion "1.1.1"
+  #define MyAppVersion "1.2.0"
 #endif
 ; The original WSM's id, on purpose: this edition installs over it and keeps its macOS runtime.
 ; Two copies can't run side by side (same ports and file associations).
@@ -30,7 +30,10 @@ DisableReadyPage=no
 PrivilegesRequired=lowest
 ; WSM installs per user, never elevated: a folder reached through a junction the user made
 ; (WSM on another drive, #168) must work, so Inno's RedirectionGuard (error 448) stays off.
+; Inno Setup up to 6.5.4 has no such guard and refuses the line.
+#if Ver > EncodeVer(6,5,4)
 RedirectionGuard=no
+#endif
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#SourcePath}..\dist
