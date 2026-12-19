@@ -2,14 +2,51 @@
 #include "wsm/window_viewport.hpp"
 #include <windows.h>
 #include <windowsx.h>
+#include "wsm/window_pixels.hpp"
 #include <atomic>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <vector>
 
 #define CHECK(x) do { if (!(x)) { std::cerr << "Fullscreen test failed at " << __LINE__ << ": " #x "\n"; return 1; } } while (0)
 bool same_rect(RECT a, RECT b) { return EqualRect(&a, &b) != FALSE; }
+// A window's icons go with it: each one left two behind (USER and GDI objects, 10,000 per program).
+bool icons_are_freed(wsm::compositor::RootlessCompositor& compositor) {
+    const auto file = std::filesystem::temp_directory_path() / ("wsm-icon-test-" + std::to_string(GetCurrentProcessId()) + ".ico");
+    {
+        const BITMAPINFOHEADER head{sizeof(head), 16, 32, 1, 32};   // the height counts the mask too
+        const DWORD bytes = sizeof(head) + 16 * 16 * 4 + 16 * 4;
+        const WORD dir[]{0, 1, 1, 16 | 16 << 8, 0, 1, 32, LOWORD(bytes), HIWORD(bytes), 22, 0};
+        std::ofstream out(file, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(dir), sizeof(dir));
+        out.write(reinterpret_cast<const char*>(&head), sizeof(head));
+        out << std::string(bytes - sizeof(head), '\x7F');
+    }
+    const auto open_and_close = [&](uint64_t id) {
+        wsm::proto::WindowDescriptor d{};
+        d.window_id = id; d.pid = 1; d.visible = 1; d.style_flags = 1u << 3; d.bounds = {50, 50, 200, 150};
+        compositor.create_or_update_window(d, "icon test");
+        bool named = false;
+        for (int i = 0; i < 200 && !named; ++i) { named = compositor.set_window_identity(id, "", file.string(), "", ""); if (!named) Sleep(5); }
+        compositor.destroy_window(id);
+        for (int i = 0; i < 200 && !compositor.list_windows().empty(); ++i) Sleep(5);
+        return named;
+    };
+    bool named = open_and_close(9000);
+    const DWORD user = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS), gdi = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    for (uint64_t id = 9001; id <= 9020; ++id) named = open_and_close(id) && named;
+    const DWORD user_after = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS), gdi_after = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    std::filesystem::remove(file);
+    std::cout << "20 windows opened and closed: USER " << user << " -> " << user_after << ", GDI " << gdi << " -> " << gdi_after << "\n";
+    return named && user_after <= user + 5 && gdi_after <= gdi + 5;
+}
+
 int main(int argc, char** argv) {
     using namespace wsm::compositor;
+    std::vector<uint32_t> row{0x00112233, 0xFFFFFFFF, 0x80000000}, opaque(3);
+    wsm::runtime::copy_opaque(reinterpret_cast<uint8_t*>(opaque.data()), reinterpret_cast<const uint8_t*>(row.data()), 3);
+    CHECK(opaque[0] == 0xFF112233 && opaque[1] == 0xFFFFFFFF && opaque[2] == 0xFF000000);
     const auto view = window_viewport(1920, 1080, 800, 600, true);
     CHECK(view.x == 240 && view.y == 0 && view.width == 1440 && view.height == 1080);
     int x = 960, y = 540;
@@ -26,6 +63,7 @@ int main(int argc, char** argv) {
     };
     std::string error;
     CHECK(compositor.start(callbacks, error));
+    CHECK(icons_are_freed(compositor));
     const auto title = "WSM fullscreen test " + std::to_string(GetCurrentProcessId());
     wsm::proto::WindowDescriptor descriptor{};
     descriptor.window_id = 77; descriptor.pid = GetCurrentProcessId(); descriptor.visible = 1;

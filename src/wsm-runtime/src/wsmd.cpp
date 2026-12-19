@@ -418,15 +418,44 @@ void show_runtime_desktop(DWORD runtime_pid) {
     }, static_cast<LPARAM>(runtime_pid));
 }
 
-void hide_runtime_windows_once() {
+bool is_qemu_process(DWORD pid) {
+    HANDLE ph = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!ph) return false;
+    wchar_t img[MAX_PATH] = {};
+    DWORD n = MAX_PATH;
+    const bool qemu = QueryFullProcessImageNameW(ph, 0, img, &n) && n > 22 &&
+                      _wcsicmp(img + n - 22, L"qemu-system-x86_64.exe") == 0;
+    CloseHandle(ph);
+    return qemu;
+}
+
+// The QEMU processes that have windows. Listing every process of the PC instead took 9 ms, 2.5 times
+// a second for as long as WSM ran: nearly all the CPU time of an idle wsmd. Looked up once per
+// process, and all again now and then, as Windows uses process IDs again.
+std::vector<DWORD> qemu_processes_with_windows() {
+    static std::mutex mu;                        // the event hook's thread and the poll
+    static std::map<DWORD, bool> known;
+    static int rounds = 0;
+    std::set<DWORD> owners;
+    EnumWindows([](HWND h, LPARAM l) -> BOOL {
+        DWORD pid = 0;
+        if (GetWindowThreadProcessId(h, &pid)) reinterpret_cast<std::set<DWORD>*>(l)->insert(pid);
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&owners));
+    std::lock_guard<std::mutex> lock(mu);
+    if (++rounds % 64 == 0) known.clear();
+    for (auto it = known.begin(); it != known.end();) it = owners.count(it->first) ? std::next(it) : known.erase(it);
     std::vector<DWORD> pids;
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    PROCESSENTRY32W pe{}; pe.dwSize = sizeof(pe);
-    if (snap == INVALID_HANDLE_VALUE) return;
-    if (Process32FirstW(snap, &pe)) do {
-        if (_wcsicmp(pe.szExeFile, L"qemu-system-x86_64.exe") == 0) pids.push_back(pe.th32ProcessID);
-    } while (Process32NextW(snap, &pe));
-    CloseHandle(snap);
+    for (const DWORD pid : owners) {
+        const auto [it, added] = known.try_emplace(pid, false);
+        if (added) it->second = is_qemu_process(pid);
+        if (it->second) pids.push_back(pid);
+    }
+    return pids;
+}
+
+void hide_runtime_windows_once() {
+    std::vector<DWORD> pids = qemu_processes_with_windows();
     if (pids.empty()) return;
     EnumWindows([](HWND h, LPARAM l) -> BOOL {
         auto* v = reinterpret_cast<std::vector<DWORD>*>(l);
@@ -718,6 +747,23 @@ std::pair<int, int> runtime_size() {
     return {cpus, mem};
 }
 
+// A background thread's endless loop. An exception that leaves a thread ends wsmd and with it every
+// Mac app window; a drive that is unplugged or refuses access for a moment is enough for one. The
+// loop starts again instead, and the log says why (once per reason).
+template <class Loop> void keep_running(const std::string& root, const char* what, Loop loop) {
+    std::string last;
+    for (;;) {
+        try { loop(); return; }
+        catch (const std::exception& e) {
+            if (last != e.what()) {
+                last = e.what();
+                std::ofstream(root + "\\logs\\runtime.log", std::ios::app) << "[wsmd] " << what << ": " << last << "\n";
+            }
+        }
+        Sleep(5000);
+    }
+}
+
 int main() {
     SetConsoleCtrlHandler(console_ctrl_handler, TRUE);
     if (!wsm::runtime::initialize_child_processes()) return 1;
@@ -791,13 +837,13 @@ int main() {
     // the updater's own once-a-day rule; automatic installs only while macOS is stopped.
     std::thread([&] {
         Sleep(3 * 60 * 1000);
-        for (;;) {
+        keep_running(wsm_root, "updates", [&] { for (;;) {
             const bool stopped = runtime.status().pid == 0 && !provisioner.busy() && !installer.busy() &&
                                  !macos27_builder.busy() &&
                                  !std::filesystem::exists(wsm_root + "\\runtime\\config\\setup-running");
             updater.tick(stopped);
             Sleep(10 * 60 * 1000);
-        }
+        } });
     }).detach();
 
     wsm::compositor::InputCallbacks input_cbs{};
@@ -911,14 +957,14 @@ int main() {
         });
     };
     std::thread([&] {
-        for (int round = 0;; ++round) {
+        keep_running(wsm_root, "ports", [&] { for (int round = 0;; ++round) {
             {
                 // Again every half minute for a port another program had.
                 std::lock_guard<std::mutex> l(ports.mu);
                 if (static_cast<uint32_t>(runtime.status().pid) != ports.pid || (!ports.failed.empty() && round % 15 == 0)) apply_ports();
             }
             Sleep(2000);
-        }
+        } });
     }).detach();
 
     // The Windows drives in macOS (~/Windows/C, ~/Windows/D ...), like WSL's /mnt/c. A random
@@ -992,17 +1038,21 @@ int main() {
         Sleep(3000);
         std::string e;
         // Only a runtime that finished setup; a half-set-up one belongs to setup.
+        try {
         if (std::filesystem::exists(auto_start_file) && runtime.status().state != wsm::runtime::RtState::NotInstalled &&
             std::filesystem::exists(wsm_root + "\\runtime\\config\\runtime-ready.json"))
             runtime.ensure_running(e);
         macos27_builder.resume_if_interrupted();
+        } catch (const std::exception& ex) {
+            std::ofstream(wsm_root + "\\logs\\runtime.log", std::ios::app) << "[wsmd] start: " << ex.what() << "\n";
+        }
         // Devices connect to macOS by themselves while it runs (usb_bridge.hpp).
-        std::thread([&usb_bridge] {
-            usb_bridge.watch([] { return g_running.load(); });
+        std::thread([&usb_bridge, &wsm_root] {
+            keep_running(wsm_root, "USB devices", [&] { usb_bridge.watch([] { return g_running.load(); }); });
         }).detach();
         int64_t idle_since = 0;
         int64_t idle_paused_at = 0;   // when the idle rule below paused the runtime
-        for (;;) {
+        keep_running(wsm_root, "idle check", [&] { for (;;) {
             Sleep(5000);
             if (desktop_switching.load()) continue;
             sync_full_desktop();   // setup, or a graphics fallback, can end the full desktop
@@ -1163,7 +1213,7 @@ int main() {
                 }
                 if (runtime.pause(e)) idle_paused_at = static_cast<int64_t>(GetTickCount64());
             }
-        }
+        } });
     }).detach();
 
     // Apps that appear in macOS without WSM installing them (App Store downloads, an installer
@@ -1171,7 +1221,7 @@ int main() {
     // took off the library (hidden-apps.txt) stay off.
     std::thread([&] {
         const std::string hidden_file = wsm_root + "\\runtime\\config\\hidden-apps.txt";
-        for (;;) {
+        keep_running(wsm_root, "app scan", [&] { for (;;) {
             Sleep(20000);
             if (!streamer.watching() || streamer.setup_active() || installer.busy() ||
                 !std::filesystem::exists(wsm_root + "\\runtime\\config\\runtime-ready.json"))
@@ -1229,7 +1279,7 @@ int main() {
                 if (have) continue;
                 if (installer.start_builtin(path, false)) break;   // one at a time; the rest next round
             }
-        }
+        } });
     }).detach();
 
     // Keep the macOS runtime invisible: hide any window QEMU or the GPU library opens.
@@ -1240,14 +1290,7 @@ int main() {
             if (obj != OBJID_WINDOW || !h || GetAncestor(h, GA_ROOT) != h) return;
             DWORD pid = 0;
             GetWindowThreadProcessId(h, &pid);
-            HANDLE ph = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-            if (!ph) return;
-            wchar_t img[MAX_PATH] = {};
-            DWORD n = MAX_PATH;
-            bool qemu = QueryFullProcessImageNameW(ph, 0, img, &n) && n > 22 &&
-                        _wcsicmp(img + n - 22, L"qemu-system-x86_64.exe") == 0;
-            CloseHandle(ph);
-            if (qemu) hide_runtime_windows_once();
+            if (is_qemu_process(pid)) hide_runtime_windows_once();
         };
         SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, nullptr, proc, 0, 0,
                         WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);

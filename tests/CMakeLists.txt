@@ -21,6 +21,7 @@ add_test(NAME wsm_qmp_input_tests COMMAND wsm_qmp_input_tests)
 
 add_executable(wsm_fullscreen_tests wsm_fullscreen_tests.cpp)
 target_link_libraries(wsm_fullscreen_tests PRIVATE wsm-compositor)
+target_include_directories(wsm_fullscreen_tests PRIVATE ../src/wsm-runtime/include)
 add_test(NAME wsm_fullscreen_tests COMMAND wsm_fullscreen_tests)
 
 add_executable(wsm_qmp_inheritance_tests wsm_qmp_inheritance_tests.cpp)
@@ -44,6 +45,10 @@ if(WSM_TEST_BASH)
         "${CMAKE_CURRENT_SOURCE_DIR}/wsm-stage-installer-tests.sh"
         "${PROJECT_SOURCE_DIR}/src/wsm-guest/provision/wsm-stage-installer.sh")
 endif()
+
+add_executable(wsm_window_list_tests wsm_window_list_tests.cpp)
+target_include_directories(wsm_window_list_tests PRIVATE ../src/wsm-runtime/include)
+add_test(NAME wsm_window_list_tests COMMAND wsm_window_list_tests)
 
 add_executable(wsm_graphics_fallback_tests wsm_graphics_fallback_tests.cpp)
 target_include_directories(wsm_graphics_fallback_tests PRIVATE ../src/wsm-runtime/include)

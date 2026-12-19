@@ -5,6 +5,7 @@
 #include "wsm/ssh_tools.hpp"
 #include "wsm/qmp_unix.hpp"
 #include "wsm/runtime_desktop.hpp"
+#include "wsm/window_list.hpp"
 #include "wsm/window_pixels.hpp"
 #include "wsm/input_batches.hpp"
 #include "wsm/window_focus.hpp"
@@ -30,6 +31,7 @@
 #include <sstream>
 #include <filesystem>
 #include <algorithm>
+#include <array>
 #include <climits>
 #include <tuple>
 #include <cstdlib>
@@ -52,13 +54,13 @@ bool macos27_runtime_at(const std::string& root) {
 namespace {
 
 std::string b64_decode(const std::string& in) {
-    static int T[256]; static bool init = false;
-    if (!init) {
-        for (int& v : T) v = -1;
+    static const auto T = [] {
+        std::array<int, 256> t;
+        t.fill(-1);
         const char* a = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        for (int i = 0; i < 64; ++i) T[static_cast<unsigned char>(a[i])] = i;
-        init = true;
-    }
+        for (int i = 0; i < 64; ++i) t[static_cast<unsigned char>(a[i])] = i;
+        return t;
+    }();
     std::string out; int val = 0, bits = -8;
     for (unsigned char c : in) {
         if (T[c] < 0) continue;
@@ -342,7 +344,7 @@ bool spawn(const std::string& cmdline, Proc& p, bool utf8 = false) {
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
     HANDLE in_r = nullptr, out_w = nullptr;
     if (!CreatePipe(&in_r, &p.in_w, &sa, 0)) return false;
-    if (!CreatePipe(&p.out_r, &out_w, &sa, 0)) return false;
+    if (!CreatePipe(&p.out_r, &out_w, &sa, 0)) { CloseHandle(in_r); CloseHandle(p.in_w); p = {}; return false; }
     SetHandleInformation(p.in_w, HANDLE_FLAG_INHERIT, 0);
     SetHandleInformation(p.out_r, HANDLE_FLAG_INHERIT, 0);
     STARTUPINFOA si{};
@@ -709,7 +711,8 @@ void WindowStreamer::take_guest_files(const std::string& list) {
                 if (turn != clip_turn_.load()) return;
                 if (scp("wsm@127.0.0.1:" + p, dir.string(), 10 * 60 * 1000, true) != 0) return;
             }
-            for (const auto& f : std::filesystem::directory_iterator(dir, ec)) all.push_back(f.path().wstring());
+            for (auto it = std::filesystem::directory_iterator(dir, ec); !ec && it != std::filesystem::directory_iterator(); it.increment(ec))
+                all.push_back(it->path().wstring());
         }
         if (all.empty() || turn != clip_turn_.load()) return;
         { std::lock_guard<std::mutex> lk(clip_mu_); last_clip_.clear(); }
@@ -845,7 +848,8 @@ void WindowStreamer::open_dropped_files(uint64_t host_window_id, const std::vect
                 const std::wstring name = std::filesystem::path(w).filename().wstring();
                 std::string safe;
                 for (char c : utf8_of(name)) safe += (std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_') ? c : '_';
-                if (safe.empty() || std::filesystem::is_directory(w)) continue;
+                std::error_code ec;   // a network drive that went away must not end wsmd
+                if (safe.empty() || std::filesystem::is_directory(w, ec)) continue;
                 quick("mkdir -p ~/Downloads/WSM", nullptr, 10000);
                 std::string local;
                 try { local = std::filesystem::path(w).string(); } catch (...) { continue; }   // not representable in the ANSI code page
@@ -1378,7 +1382,8 @@ void WindowStreamer::post_setup_cleanup() {
         if (snap != INVALID_HANDLE_VALUE) CloseHandle(snap);
         if (downloading) return;                                   // try again next start
     }
-    for (auto& e : fs::directory_iterator(inst, ec)) {
+    for (auto it = fs::directory_iterator(inst, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
+        const auto& e = *it;
         auto ext = e.path().extension().string();
         for (auto& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
         if (!e.is_regular_file(ec) || (ext != ".img" && ext != ".dmg" && ext != ".pkg")) continue;
@@ -1394,22 +1399,11 @@ void WindowStreamer::post_setup_cleanup() {
 void WindowStreamer::apply_window_list(const std::string& reported) {
     const std::string list = full_desktop_.load() ? std::string(kDisconnected) : reported;
     std::map<uint32_t, GuestWin> seen;
-    std::stringstream ss(list);
-    std::string item;
-    while (std::getline(ss, item, ';')) {
-        std::vector<std::string> f;
-        std::stringstream is(item);
-        std::string part;
-        while (std::getline(is, part, '|')) f.push_back(part);
-        if (f.size() < 8) continue;
+    for (ListedWindow& l : parse_window_list(list)) {
         GuestWin g;
-        g.wid = static_cast<uint32_t>(std::stoul(f[0]));
-        g.pid = static_cast<uint32_t>(std::stoul(f[1]));
-        g.layer = std::stoi(f[2]);
-        g.x = std::stoi(f[3]); g.y = std::stoi(f[4]);
-        g.w = std::stoi(f[5]); g.h = std::stoi(f[6]);
-        g.owner = f[7]; g.bundle = f.size() > 8 ? f[8] : "";
-        if (f.size() > 9) g.parent = static_cast<uint32_t>(std::strtoul(f[9].c_str(), nullptr, 10));
+        g.wid = l.wid; g.pid = l.pid; g.layer = l.layer; g.parent = l.parent;
+        g.x = l.x; g.y = l.y; g.w = l.w; g.h = l.h;
+        g.owner = std::move(l.owner); g.bundle = std::move(l.bundle);
         g.z = static_cast<int>(seen.size());   // list is back to front
         {
             // Started hidden by prewarm_apps and not opened yet: not on the Windows desktop.
@@ -1640,7 +1634,8 @@ void WindowStreamer::sync_host_window(GuestWin& g) {
         if (!bundle.empty() && bundle.find('"') == std::string::npos && std::filesystem::exists(launcher_path, exists_ec))
             relaunch = "\"" + launcher + "\" \"" + bundle + "\"";
         std::thread([this, id, bundle, icon, relaunch, owner] {
-            const bool have_icon = std::filesystem::exists(icon);
+            std::error_code ec;
+            const bool have_icon = std::filesystem::exists(icon, ec);
             for (int i = 0; i < 100; ++i) {   // up to 5 s: a busy compositor makes it late
                 Sleep(50);
                 if (compositor_.set_window_identity(id, bundle.empty() ? "" : "WSM.App." + bundle,
@@ -1780,7 +1775,8 @@ void WindowStreamer::vnc_loop() {
         ok = ok && sock_write(s, &shared, 1) && sock_read(s, b, 24);
         int w = ok ? be16(b) : 0, h = ok ? be16(b + 2) : 0;
         uint32_t name_len = ok ? be32(b + 20) : 0;
-        ok = ok && name_len <= 4096;   // QEMU's is a few bytes; anything else isn't our VNC server
+        // QEMU's name is a few bytes and its screen at most 8K; anything else isn't our VNC server.
+        ok = ok && name_len <= 4096 && w <= 16384 && h <= 16384;
         std::vector<uint8_t> name(ok ? name_len : 0);
         ok = ok && (name_len == 0 || sock_read(s, name.data(), name_len));
         // 32-bit little-endian true colour with red at bit 16: bytes arrive as B,G,R,X.
@@ -1836,6 +1832,7 @@ void WindowStreamer::vnc_loop() {
                         dx0 = std::min(dx0, rx); dy0 = std::min(dy0, ry);
                         dx1 = std::max(dx1, rx + rw); dy1 = std::max(dy1, ry + rh);
                     } else if (enc == -223) {                  // DesktopSize: the screen was resized
+                        if (rw > 16384 || rh > 16384) { ok = false; break; }
                         w = rw; h = rh;
                         std::lock_guard<std::mutex> lk(fb_mu_);
                         fb_w_ = w; fb_h_ = h;
@@ -2082,7 +2079,20 @@ void WindowStreamer::capture_loop() {
     const HANDLE pace = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     std::vector<uint8_t> shot, crop;                 // shot: screendump pixels (RGB)
     uint64_t shot_seq = 0;                           // the dump_loop frame in `shot`
-    std::map<uint32_t, std::vector<uint8_t>> prev;   // last presented pixels per window
+    // The last presented pixels per window are frames_by_win_: only this thread changes them, so it
+    // reads them without frame_mu_. (A second set of them here meant one more copy of every picture.)
+    const auto& prev = frames_by_win_;
+    // Buffers to use again: a new one for every picture had to be cleared, and fetched from Windows
+    // page by page.
+    std::vector<std::vector<uint8_t>> spare;
+    const auto give_back = [&](std::vector<uint8_t>& px) { if (!px.empty() && spare.size() < 4) spare.push_back(std::move(px)); px.clear(); };
+    const auto buffer = [&](size_t bytes) {
+        std::vector<uint8_t> px;
+        const auto same = std::find_if(spare.begin(), spare.end(), [&](const auto& s) { return s.size() == bytes; });
+        if (same != spare.end()) { px = std::move(*same); spare.erase(same); }
+        else px.resize(bytes);
+        return px;
+    };
     std::map<uint32_t, std::tuple<int, int, int, int>> prev_geom;
     // Per window: pixels known to be its own (taken only while the stack was settled). Covered
     // parts are filled from here, so another app's pixels can never get stuck in a window.
@@ -2109,7 +2119,6 @@ void WindowStreamer::capture_loop() {
             for (auto& [wid, saved] : host_fullscreen_) full.insert(wid);
         }
         auto alive = [&](uint32_t wid) { for (auto& g : list) if (g.wid == wid) return true; return false; };
-        for (auto it = prev.begin(); it != prev.end();) it = alive(it->first) ? std::next(it) : prev.erase(it);
         for (auto it = prev_geom.begin(); it != prev_geom.end();) it = alive(it->first) ? std::next(it) : prev_geom.erase(it);
         for (auto it = clean.begin(); it != clean.end();) it = alive(it->first) ? std::next(it) : clean.erase(it);
         for (auto it = candidate.begin(); it != candidate.end();) it = alive(it->first) ? std::next(it) : candidate.erase(it);
@@ -2130,6 +2139,7 @@ void WindowStreamer::capture_loop() {
                 it = alive(it->first) ? std::next(it) : frames_by_win_.erase(it);
         }
         if (list.empty()) {
+            spare.clear();
             std::unique_lock<std::mutex> lk(cap_mu_);
             cap_cv_.wait_for(lk, std::chrono::milliseconds(150));
             continue;
@@ -2179,7 +2189,9 @@ void WindowStreamer::capture_loop() {
             }
             last_full = 0;                           // look at all of it
         } else if (!gpu_shown.empty()) {
-            gpu_shown.clear(); prev.clear(); prev_geom.clear();   // back to VNC: draw everything again
+            gpu_shown.clear(); prev_geom.clear();   // back to VNC: draw everything again
+            std::lock_guard<std::mutex> lk(frame_mu_);
+            frames_by_win_.clear();
         }
         const bool vnc = gpu || (vnc_live_.load() && !(typing && dumps_after_input));
         int bpp = 4;                                  // VNC: B,G,R,X   screendump: R,G,B
@@ -2284,11 +2296,11 @@ void WindowStreamer::capture_loop() {
             Out o{g.wid, pw, ph, 0, ph - 1, true, {}};
             o.at_once = at_once;
             o.radius = full.count(g.wid) ? 0.0 : (app_layer(g.layer) ? 24.0 : 8.0) * std::min(sx, sy);
-            o.px.resize(static_cast<size_t>(pw) * ph * 4);
+            o.px = buffer(static_cast<size_t>(pw) * ph * 4);
             const size_t stride = static_cast<size_t>(pw) * 4;
             for (int row = 0; row < ph; ++row) {
                 const uint8_t* r = src + (static_cast<size_t>(py + row) * fw + px) * bpp;
-                if (bpp == 4) { std::memcpy(&o.px[row * stride], r, stride); continue; }
+                if (bpp == 4) { copy_opaque(&o.px[row * stride], r, pw); continue; }
                 uint8_t* d = &o.px[row * stride];
                 for (int c = 0; c < pw; ++c, r += 3, d += 4) { d[0] = r[2]; d[1] = r[1]; d[2] = r[0]; d[3] = 255; }
             }
@@ -2380,7 +2392,8 @@ void WindowStreamer::capture_loop() {
                 if (step == PictureProof::Step::Promote || step == PictureProof::Step::Take) {
                     // Its own pop-ups are kept out: Safari's address suggestions came back inside
                     // Safari wherever another app covered it, after they had closed (upstream #248).
-                    std::vector<uint8_t> keep = o.px;
+                    std::vector<uint8_t> keep = buffer(o.px.size());
+                    std::memcpy(keep.data(), o.px.data(), keep.size());
                     for (const auto& rc : own)
                         for (int row = rc.y0; row < rc.y1; ++row) {
                             const size_t at = (static_cast<size_t>(row) * pw + rc.x0) * 4, n = static_cast<size_t>(rc.x1 - rc.x0) * 4;
@@ -2388,6 +2401,7 @@ void WindowStreamer::capture_loop() {
                             else for (size_t i = 0; i < n; i += 4) std::memcpy(&keep[at + i], fill, 4);
                         }
                     if (step == PictureProof::Step::Promote) clean[g.wid].swap(candidate[g.wid]);
+                    give_back(candidate[g.wid]);
                     candidate[g.wid] = std::move(keep);
                 }
             }
@@ -2409,19 +2423,22 @@ void WindowStreamer::capture_loop() {
                 auto& queue = waiting[g.wid];
                 Out o{};
                 while (!queue.empty() && queue.front().ms <= until) {
+                    give_back(o.px);
                     o = std::move(queue.front().out);
                     queue.pop_front();
                 }
                 if (o.px.empty()) continue;
                 // What opened over it since: the picture shown until now stays there.
-                const auto& shown = prev[g.wid];
+                static const std::vector<uint8_t> none;
+                const auto was = prev.find(g.wid);
+                const auto& shown = was == prev.end() ? none : was->second.px;
                 const auto [px, py, pw, ph] = area_of(g, sx, sy, fw, fh);
                 if (pw != o.pw || ph != o.ph) { redo.insert(g.wid); continue; }
                 if (shown.size() == o.px.size())
                     for (const auto& rc : covering_lately(g, every, sx, sy, px, py, pw, ph))
                         for (int row = rc.y0; row < rc.y1; ++row) {
                             const size_t at = (static_cast<size_t>(row) * pw + rc.x0) * 4;
-                            std::memcpy(&o.px[at], &shown[at], static_cast<size_t>(rc.x1 - rc.x0) * 4);
+                            copy_opaque(&o.px[at], &shown[at], rc.x1 - rc.x0);   // its corners are cut again below
                         }
                 ready.push_back(std::move(o));
             }
@@ -2430,14 +2447,14 @@ void WindowStreamer::capture_loop() {
 
         for (Out& o : outs) {
             const size_t stride = static_cast<size_t>(o.pw) * 4;
-            if (bpp == 4) for (size_t i = 3; i < o.px.size(); i += 4) o.px[i] = 255;
             round_window_pixels(o.px.data(), o.pw, o.ph, o.radius);
             // Only upload the rows that changed since the last frame of this window.
-            auto& last = prev[o.wid];
+            Frame& frame = [&]() -> Frame& { std::lock_guard<std::mutex> lk(frame_mu_); return frames_by_win_[o.wid]; }();
+            const auto& last = frame.px;
             o.full = last.size() != o.px.size();
             if (!o.full) {
                 while (o.y0 < o.ph && std::memcmp(&last[o.y0 * stride], &o.px[o.y0 * stride], stride) == 0) ++o.y0;
-                if (o.y0 == o.ph) continue;  // unchanged
+                if (o.y0 == o.ph) { give_back(o.px); continue; }  // unchanged
                 while (o.y1 > o.y0 && std::memcmp(&last[o.y1 * stride], &o.px[o.y1 * stride], stride) == 0) --o.y1;
             }
             bool ok = gpu ? true : o.full ? compositor_.present_bgra_frame(kIdBase | o.wid, o.pw, o.ph, o.pw * 4, o.px.data())
@@ -2465,10 +2482,9 @@ void WindowStreamer::capture_loop() {
             }
             {
                 std::lock_guard<std::mutex> lk(frame_mu_);
-                Frame& fr = frames_by_win_[o.wid];
-                fr.w = o.pw; fr.h = o.ph; fr.px = o.px;
+                frame.w = o.pw; frame.h = o.ph; frame.px.swap(o.px);
             }
-            last = std::move(o.px);
+            give_back(o.px);
         }
 
         if (vnc) {

@@ -63,6 +63,9 @@ uint32_t current_modifiers() {
     return m;
 }
 
+struct IconRelease { void operator()(HICON icon) const { DestroyIcon(icon); } };
+using OwnedIcon = std::unique_ptr<std::remove_pointer_t<HICON>, IconRelease>;
+
 struct WindowEntry {
     uint64_t window_id = 0;
     uint32_t pid = 0;
@@ -83,6 +86,7 @@ struct WindowEntry {
     uint64_t frames_presented = 0;
 
     HWND hwnd = nullptr;
+    OwnedIcon big_icon, small_icon;   // Windows doesn't free what WM_SETICON was given
     ComPtr<IDXGISwapChain1> swap_chain;
     ComPtr<IDCompositionTarget> dcomp_target;
     ComPtr<IDCompositionVisual> dcomp_visual;
@@ -1407,10 +1411,21 @@ bool RootlessCompositor::set_window_identity(uint64_t window_id, const std::stri
     }
     if (!icon_path.empty()) {
         std::wstring ip = utf8_to_wide(icon_path);
-        auto big = static_cast<HICON>(LoadImageW(nullptr, ip.c_str(), IMAGE_ICON, 32, 32, LR_LOADFROMFILE));
-        auto little = static_cast<HICON>(LoadImageW(nullptr, ip.c_str(), IMAGE_ICON, 16, 16, LR_LOADFROMFILE));
-        if (big) SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(big));
-        if (little) SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(little));
+        OwnedIcon big(static_cast<HICON>(LoadImageW(nullptr, ip.c_str(), IMAGE_ICON, 32, 32, LR_LOADFROMFILE)));
+        OwnedIcon little(static_cast<HICON>(LoadImageW(nullptr, ip.c_str(), IMAGE_ICON, 16, 16, LR_LOADFROMFILE)));
+        const HICON show_big = big.get(), show_little = little.get();
+        {
+            // The window's entry keeps them until it goes: each window used to leave two icons behind,
+            // and at 10,000 such objects Windows gives the program no more windows.
+            std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
+            auto it = impl_->windows.find(window_id);
+            if (it == impl_->windows.end() || it->second->hwnd != hwnd) return true;   // closed meanwhile
+            if (big) it->second->big_icon.swap(big);
+            if (little) it->second->small_icon.swap(little);
+        }
+        // `big` and `little` now hold the ones shown before, freed once the window has the new ones.
+        if (show_big) SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(show_big));
+        if (show_little) SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(show_little));
     }
     return true;
 }

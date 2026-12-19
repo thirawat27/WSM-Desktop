@@ -5,6 +5,13 @@
 #include <cstddef>
 
 namespace wsm::runtime {
+// Copies a row of BGRX pixels, making them opaque.
+inline void copy_opaque(uint8_t* to, const uint8_t* from, int pixels) {
+    auto* __restrict d = reinterpret_cast<uint32_t*>(to);
+    const auto* __restrict s = reinterpret_cast<const uint32_t*>(from);
+    for (int i = 0; i < pixels; ++i) d[i] = s[i] | 0xFF000000u;
+}
+
 // Clip premultiplied BGRA geometrically. The pixels outside a Mac window can
 // belong to another app, so a desktop-colour key cannot identify its corners.
 inline void round_window_pixels(uint8_t* pixels, int width, int height, double radius) {
