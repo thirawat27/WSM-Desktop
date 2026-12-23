@@ -1,6 +1,6 @@
 # WSM-Desktop: what differs from WSM
 
-WSM-Desktop is an independent edition of [WSM](https://github.com/mxhm11cr/WSM) by mxhm11cr, based on 0.2.8 and under the same Apache-2.0 license. It isn't made or supported by the original project: don't report its problems there.
+WSM-Desktop is an independent edition of [WSM](https://github.com/mxhm11cr/WSM) by mxhm11cr, based on 0.2.9 and under the same Apache-2.0 license. It isn't made or supported by the original project: don't report its problems there.
 
 ## Two ways to use macOS
 
@@ -41,6 +41,7 @@ Switching back to app windows applies WSM's own macOS settings again, so changes
 | Setup | Several connections at once for Apple's downloads |
 | WSM window | New design, icons and logo |
 | Safety | Web sites can't control WSM through the browser |
+| From WSM 0.2.9 | Setup gets past Recovery's language picker, starts again when macOS falls back into Recovery, and says when Windows blocks WSM; switching between macOS 27 and 26; one main log; Turkish; windows resized from every edge; Windows input methods and punctuation on other keyboard layouts ([all changes](RELEASE-0.2.9.md)) |
 | From WSM 0.2.8 | Interface in 12 languages, opening a macOS runtime made before, sideways scrolling, menus without a see-through edge, Windows follow the order macOS gives them, macOS is shut down before a failing GPU driver uses up the memory ([all changes](RELEASE-0.2.8.md)) |
 
 ## Other changes
@@ -51,6 +52,11 @@ Switching back to app windows applies WSM's own macOS settings again, so changes
 - macOS gets the time zone of Windows when it connects, instead of staying on US Pacific time. A zone you choose in macOS stays until Windows' own zone changes.
 - More Mac screen sizes, including this PC's own.
 - Updates come from this repository's releases, so the original's installer doesn't replace this edition.
+
+## Not taken from WSM 0.2.9
+
+- **Mac mode**: this edition has its own full desktop, described above. A PC where Mac mode was on starts with the full desktop in a window.
+- In app windows drawn by the GPU, corners stay circular instead of following macOS's continuous curve.
 
 ## Still not possible
 

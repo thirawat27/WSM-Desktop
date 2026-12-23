@@ -2,7 +2,8 @@
 // Full desktop mode: macOS's whole screen (Dock, menu bar, desktop) in one window of its own, as
 // in any VM program, instead of each Mac app in a Windows window. reims-vgpu draws that window
 // itself from the GPU (REIMS_VGPU_WINDOW=1) and the guest follows its size, so nothing is copied
-// through VNC. The choice is kept in runtime\config\desktop-mode and applies at a macOS start.
+// through VNC. The choice is kept in runtime\config\desktop-mode and applies at a macOS start. WSM
+// 0.2.9 keeps its own Mac mode in the same file, as "on".
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -13,7 +14,7 @@ enum class DesktopMode { Off, Window, Fullscreen };
 
 inline DesktopMode parse_desktop_mode(std::string_view text) {
     while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) text.remove_suffix(1);
-    if (text == "window") return DesktopMode::Window;
+    if (text == "window" || text == "on") return DesktopMode::Window;
     if (text == "fullscreen") return DesktopMode::Fullscreen;
     return DesktopMode::Off;
 }

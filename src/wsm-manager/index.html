@@ -150,6 +150,14 @@
             </div>
             <button class="btn" id="macos27-build" data-icon="wrench" title="Builds macOS 27 next to this macOS 26. Takes hours; macOS restarts a few times.">Build macOS 27</button>
           </div>
+          <div class="row" id="macos-switch-row" hidden>
+            <div><div class="row-title" data-icon="refresh" id="macos-switch-title">Go back to macOS 26</div><div class="row-sub" id="macos-switch-note">—</div></div>
+            <button class="btn" id="macos-switch" data-icon="refresh">Go back to 26</button>
+          </div>
+          <div class="row" id="macos27-apps-row" hidden>
+            <div><div class="row-title" data-icon="download">Apps from macOS 26</div><div class="row-sub" id="macos27-apps-note">—</div></div>
+            <button class="btn" id="macos27-apps" data-icon="download" title="Copies the apps macOS 27 doesn't have yet from macOS 26, with their settings.">Bring apps</button>
+          </div>
           <div class="row" id="macos26-row" hidden>
             <div><div class="row-title" data-icon="disk">macOS 26</div><div class="row-sub" id="macos26-note">—</div></div>
             <button class="btn" id="remove-macos26" data-icon="trash" title="Deletes macOS 26, which macOS 27 was built from. Recovery stays.">Remove macOS 26</button>

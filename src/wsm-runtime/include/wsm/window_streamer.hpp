@@ -58,7 +58,7 @@ public:
     bool full_desktop() const noexcept { return full_desktop_.load(); }
 
     // Opens an app inside the runtime by bundle identifier (falls back to a path/name).
-    bool launch_app(const std::string& bundle_id_or_path, std::string& err);
+    bool launch_app(const std::string& bundle_id_or_path, std::string& err, const std::string& bundle_path = {});
     // Runs a shell command inside the runtime as the runtime user. Returns exit code.
     int guest_exec(const std::string& command, std::string* out = nullptr, uint32_t timeout_ms = 60000,
                    const std::function<void(const std::string&)>& on_line = {}) const;
@@ -198,6 +198,7 @@ private:
     std::atomic<uint64_t> focused_host_id_{0};   // the app window Windows has focused
     std::atomic<int64_t> host_focus_ms_{0};       // when Windows last focused one
     int menubar_x0_ = 0, menubar_x1_ = 0, menubar_h_ = 0;   // app menus in the runtime, points (mu_)
+    int reported_menubar_h_ = 0;                             // exact menu bar height from NSScreen (mu_)
     std::pair<int, int> menubar_off_{0, 0};       // host = runtime + this, for the bar and its menus (mu_)
     uint32_t menubar_pid_ = 0;                     // app whose bar is shown, 0 = hidden (mu_)
     std::atomic<int64_t> menubar_click_ms_{0};
@@ -273,6 +274,7 @@ private:
     static std::map<uint32_t, TreeWindow> tree_of(const std::map<uint32_t, GuestWin>& wins);
     uint64_t resize_window_ = 0;                          // edge drag in progress (mu_)
     int64_t resize_end_ms_ = 0;                           // last edge drag ended (mu_)
+    uint32_t resize_resync_wid_ = 0;                      // re-sync host bounds once after drag settles (mu_)
     // Windows sized the window itself (Snap, Maximize, the window menu; #154) or it went into
     // WSM's fullscreen (#150): the Mac window is dragged to the same size inside macOS, one
     // placement at a time, so the picture is the app's own and not a stretched or blank one.

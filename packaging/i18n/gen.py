@@ -6,7 +6,7 @@ keys = json.load(open(os.path.join(here, 'keys.json'), encoding='utf-8'))[:187]
 zh = json.load(open(os.path.join(here, 'zh.json'), encoding='utf-8'))
 langs = [('en', 'English'), ('zh-CN', '简体中文'), ('hr', 'Hrvatski'), ('de', 'Deutsch'), ('es', 'Español'),
          ('fr', 'Français'), ('it', 'Italiano'), ('pt-BR', 'Português (Brasil)'), ('pl', 'Polski'),
-         ('ru', 'Русский'), ('ja', '日本語'), ('ko', '한국어')]
+         ('ru', 'Русский'), ('ja', '日本語'), ('ko', '한국어'), ('tr', 'Türkçe')]
 pats = zh['pats']
 tables = {'zh-CN': [zh['zh'][k] for k in keys]}
 dyns = {'zh-CN': zh['zhd']}

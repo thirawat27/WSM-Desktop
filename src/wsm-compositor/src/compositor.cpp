@@ -5,6 +5,7 @@
 
 #include <windows.h>
 #include <windowsx.h>
+#include <imm.h>
 #include <shellapi.h>
 #include <d3d11.h>
 #include <dxgi1_3.h>
@@ -76,6 +77,7 @@ struct WindowEntry {
     bool in_move = false;        // the user is dragging/sizing it (Windows modal move loop)
     int sizing_edge = 0;         // WMSZ_* while the user drags an edge, else 0
     bool anchor_right = false;   // left-edge drag: content stays aligned to the right edge
+    bool anchor_bottom = false;  // top-edge drag: content stays aligned to the bottom edge
     bool fullscreen = false;
     bool applying = false;       // SetWindowPos from the runtime's own geometry (not a Windows resize)
     bool suppress_escape_release = false;
@@ -275,7 +277,8 @@ struct RootlessCompositor::Impl {
             v.width = std::min(v.width, entry.surface_w / d * k);
             v.height = std::min(v.height, entry.surface_h / d * k);
         }
-        if (entry.anchor_right) v.x = client_w - v.width;
+        if (entry.anchor_right) v.x = std::max(0.0f, client_w - v.width);
+        if (entry.anchor_bottom) v.y = std::max(0.0f, client_h - v.height);
         return v;
     }
 
@@ -603,29 +606,39 @@ struct RootlessCompositor::Impl {
                 }
                 break;
             }
-            case WM_SETCURSOR:
-                if ((LOWORD(lParam) == HTCLIENT || LOWORD(lParam) == HTCAPTION) && self->pointer) { SetCursor(self->pointer); return TRUE; }
-                break;
             case WM_NCHITTEST:
-                if (self->callbacks.hit_caption && (GetWindowLongW(hwnd, GWL_STYLE) & WS_POPUP) &&
-                    !(GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE)) {
+                if (self->callbacks.hit_caption && (GetWindowLongW(hwnd, GWL_STYLE) & WS_POPUP)) {
                     POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
                     ScreenToClient(hwnd, &pt);
+                    if (GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE) {
+                        if (!self->map_point(wid, pt.x, pt.y)) return HTCLIENT;
+                        return self->callbacks.hit_caption(wid, pt.x, pt.y) == HTTRANSPARENT ? HTTRANSPARENT : HTCLIENT;
+                    }
                     if (self->callbacks.on_resize) {
-                        // Resize band along the left, right and bottom edges (the top is the
-                        // title bar: a press there in macOS moves the window).
+                        // Resize band along all four edges and corners. Corners use a wider
+                        // diagonal hit zone so macOS Tahoe's continuous rounded corners can be
+                        // grabbed on the visible border without overlapping the traffic lights.
                         std::lock_guard<std::recursive_mutex> lock(self->mutex);
                         auto it = self->windows.find(wid);
                         if (it != self->windows.end() && !it->second->menu && !it->second->fullscreen) {
                             RECT client{}; GetClientRect(hwnd, &client);
-                            const int band = std::max(5, static_cast<int>(std::lround(4 * self->drawn_scale.load())));
-                            const bool l = pt.x < band, r = pt.x >= client.right - band;
-                            const bool b = pt.y >= client.bottom - band && pt.y > 52;
-                            if (b && l) return HTBOTTOMLEFT;
-                            if (b && r) return HTBOTTOMRIGHT;
-                            if (b) return HTBOTTOM;
-                            if (pt.y > 52 && l) return HTLEFT;
-                            if (pt.y > 52 && r) return HTRIGHT;
+                            const float scale = self->drawn_scale.load();
+                            const int band = std::max(5, static_cast<int>(std::lround(4 * scale)));
+                            const int corner = std::max(12, static_cast<int>(std::lround(12 * scale)));
+                            const int dx_l = pt.x, dx_r = client.right - 1 - pt.x;
+                            const int dy_t = pt.y, dy_b = client.bottom - 1 - pt.y;
+                            const bool tl = dx_l < corner && dy_t < corner && (dx_l + dy_t) < corner + band;
+                            const bool tr = dx_r < corner && dy_t < corner && (dx_r + dy_t) < corner + band;
+                            const bool bl = dx_l < corner && dy_b < corner && (dx_l + dy_b) < corner + band;
+                            const bool br = dx_r < corner && dy_b < corner && (dx_r + dy_b) < corner + band;
+                            if (tl) return HTTOPLEFT;
+                            if (tr) return HTTOPRIGHT;
+                            if (bl) return HTBOTTOMLEFT;
+                            if (br) return HTBOTTOMRIGHT;
+                            if (dy_t < band) return HTTOP;
+                            if (dy_b < band) return HTBOTTOM;
+                            if (dx_l < band) return HTLEFT;
+                            if (dx_r < band) return HTRIGHT;
                         }
                     }
                     if (!self->map_point(wid, pt.x, pt.y)) return HTCLIENT;
@@ -635,11 +648,25 @@ struct RootlessCompositor::Impl {
                     return ht ? ht : HTCLIENT;
                 }
                 break;
+            case WM_SETCURSOR: {
+                // Borderless WS_POPUP windows lack WS_THICKFRAME, so DefWindowProcW resets the
+                // cursor to IDC_ARROW even when WM_NCHITTEST returns a resize edge or corner.
+                const WORD ht = LOWORD(lParam);
+                if ((ht == HTCLIENT || ht == HTCAPTION) && self->pointer) { SetCursor(self->pointer); return TRUE; }
+                LPCWSTR cur = nullptr;
+                if (ht == HTLEFT || ht == HTRIGHT) cur = IDC_SIZEWE;
+                else if (ht == HTTOP || ht == HTBOTTOM) cur = IDC_SIZENS;
+                else if (ht == HTTOPLEFT || ht == HTBOTTOMRIGHT) cur = IDC_SIZENWSE;
+                else if (ht == HTTOPRIGHT || ht == HTBOTTOMLEFT) cur = IDC_SIZENESW;
+                if (cur) { SetCursor(LoadCursorW(nullptr, cur)); return TRUE; }
+                break;
+            }
             case WM_NCLBUTTONDOWN:
                 if (wParam == HTMINBUTTON) { ShowWindow(hwnd, SW_MINIMIZE); return 0; }
                 if (wParam == HTMAXBUTTON) { self->toggle_fullscreen(wid); return 0; }
                 if (wParam == HTCLOSE) return 0;
-                if (wParam == HTLEFT || wParam == HTRIGHT || wParam == HTBOTTOM ||
+                if (wParam == HTLEFT || wParam == HTRIGHT || wParam == HTTOP ||
+                    wParam == HTTOPLEFT || wParam == HTTOPRIGHT || wParam == HTBOTTOM ||
                     wParam == HTBOTTOMLEFT || wParam == HTBOTTOMRIGHT) {
                     // A borderless popup has no sizing frame: start Windows' size loop for that
                     // edge (SC_SIZE + WMSZ_*, which is the hit-test code minus 9).
@@ -647,11 +674,18 @@ struct RootlessCompositor::Impl {
                     return 0;
                 }
                 if (wParam == HTCAPTION && self->callbacks.on_mouse_button) {
-                    // The press goes to the app at once (a toolbar button reacts on press, not
-                    // after the release). Windows' drag detection then decides: the mouse moved
-                    // past the drag threshold -> release in the app, native Windows move
-                    // (instant); released in place -> the release goes to the app (a click).
+                    // Decide drag vs. click before forwarding to macOS: sending mouse-down to
+                    // the guest first let macOS start dragging the window inside its own screen
+                    // at the same time Windows moved the host HWND.
                     POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+                    bool drag = DragDetect(hwnd, pt) != FALSE;
+                    // GetAsyncKeyState reads the physical button; the primary one is the right one
+                    // when the buttons are swapped for left-handed use.
+                    const int primary = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+                    if (drag && (GetAsyncKeyState(primary) & 0x8000))
+                        return DefWindowProcW(hwnd, msg, wParam, lParam);   // still held: move the window
+                    // Released without dragging: forward the click to the app so title-bar
+                    // buttons, tabs and fields still respond normally.
                     POINT cpt = pt;
                     ScreenToClient(hwnd, &cpt);
                     self->map_point(wid, cpt.x, cpt.y);
@@ -663,14 +697,8 @@ struct RootlessCompositor::Impl {
                     ev.modifiers = current_modifiers();
                     ev.pressed = 1;
                     self->callbacks.on_mouse_button(ev);
-                    bool drag = DragDetect(hwnd, pt) != FALSE;
                     ev.pressed = 0;
                     self->callbacks.on_mouse_button(ev);
-                    // GetAsyncKeyState reads the physical button; the primary one is the right one
-                    // when the buttons are swapped for left-handed use.
-                    const int primary = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
-                    if (drag && (GetAsyncKeyState(primary) & 0x8000))
-                        return DefWindowProcW(hwnd, msg, wParam, lParam);   // still held: move the window
                     return 0;
                 }
                 break;
@@ -748,7 +776,8 @@ struct RootlessCompositor::Impl {
                     if (it == self->windows.end() || it->second->menu || it->second->fullscreen) break;
                     auto& e = *it->second;
                     if (!e.sizing_edge) { e.sizing_edge = edge; phase = 0; }
-                    e.anchor_right = edge == WMSZ_LEFT || edge == WMSZ_BOTTOMLEFT;
+                    e.anchor_right = edge == WMSZ_LEFT || edge == WMSZ_TOPLEFT || edge == WMSZ_BOTTOMLEFT;
+                    e.anchor_bottom = edge == WMSZ_TOP || edge == WMSZ_TOPLEFT || edge == WMSZ_TOPRIGHT;
                 }
                 const float k = self->drawn_scale.load();
                 self->callbacks.on_resize(wid, phase, edge, std::lround(r->left / k), std::lround(r->top / k),
@@ -758,7 +787,7 @@ struct RootlessCompositor::Impl {
             case WM_MOVE:
                 { std::lock_guard<std::recursive_mutex> lock(self->mutex);
                   auto it = self->windows.find(wid);
-                  if (it != self->windows.end() && it->second->fullscreen) return 0; }
+                  if (it != self->windows.end() && (it->second->fullscreen || it->second->sizing_edge)) return 0; }
                 if (self->callbacks.on_window_action) {
                     proto::WindowActionEvent ev{};
                     ev.window_id = wid;
@@ -845,6 +874,15 @@ struct RootlessCompositor::Impl {
             case WM_KEYUP:
             case WM_SYSKEYDOWN:
             case WM_SYSKEYUP:
+                // A key an input method took anyway: which one it was is in the scan code.
+                if (wParam == VK_PROCESSKEY) {
+                    const UINT scan = ((lParam >> 16) & 0xff) | ((lParam & (1 << 24)) ? 0xe000u : 0u);
+                    wParam = MapVirtualKeyW(scan, MAPVK_VSC_TO_VK_EX);
+                    if (wParam == VK_LSHIFT || wParam == VK_RSHIFT) wParam = VK_SHIFT;
+                    else if (wParam == VK_LCONTROL || wParam == VK_RCONTROL) wParam = VK_CONTROL;
+                    else if (wParam == VK_LMENU || wParam == VK_RMENU) wParam = VK_MENU;
+                    if (!wParam) return 0;
+                }
                 // AltGr (Croatian, German ... layouts: @ [ ] { } \ | €) arrives as a fake Left
                 // Ctrl immediately followed by Right Alt with the same timestamp. Ctrl is Command
                 // in the runtime, so AltGr+V reached macOS as Command+Option+V, a shortcut, and
@@ -930,6 +968,10 @@ struct RootlessCompositor::Impl {
                 owner, nullptr, GetModuleHandleW(nullptr), nullptr
             );
             if (!hwnd) return;
+            // No Windows input method here (#271): Pinyin and the others keep every key to compose
+            // their own text, which has nowhere to go, so nothing could be typed. The keys go to
+            // macOS as they are, and its own input method does the composing.
+            ImmAssociateContext(hwnd, nullptr);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
             if (popup) {
                 // The window's shape comes from its own pixels (transparent corners cut by the
@@ -971,7 +1013,7 @@ struct RootlessCompositor::Impl {
                              SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING);
                 entry.applying = false;
             }
-            if (!entry.in_move) entry.anchor_right = false;   // an edge drag has settled
+            if (!entry.in_move) { entry.anchor_right = false; entry.anchor_bottom = false; }   // an edge drag has settled
             layout(entry);
             if (!entry.visible) ShowWindow(entry.hwnd, SW_HIDE);
             else if (const HWND o = GetWindow(entry.hwnd, GW_OWNER); !IsWindowVisible(entry.hwnd) && (!o || !IsIconic(o))) ShowWindow(entry.hwnd, SW_SHOWNOACTIVATE);

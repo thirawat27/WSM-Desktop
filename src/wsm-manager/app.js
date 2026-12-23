@@ -641,6 +641,11 @@ refreshDesktop();
 
 // ---------- Mac screen size (#165) ----------
 const DISPLAY_SIZES = [
+  ["1280x720", "1280 × 720"],
+  ["1280x800", "1280 × 800 (16:10)"],
+  ["1440x900", "1440 × 900 (16:10)"],
+  ["1600x900", "1600 × 900"],
+  ["1680x1050", "1680 × 1050 (16:10)"],
   ["1920x1080", "1920 × 1080 (default)"],
   ["1920x1200", "1920 × 1200"],
   ["2560x1440", "2560 × 1440"],
@@ -1140,7 +1145,7 @@ async function checkMacos27() {
     note.textContent = `Removed. WSM gives the ${(last.frees_mb / 1024).toFixed(0)} GB back to Windows the next time no Mac app is open.`;
   } else if (last.has26) {
     row.hidden = false; btn.hidden = false;
-    note.textContent = `macOS 27 was built from macOS 26, which still takes ${(last.frees_mb / 1024).toFixed(0)} GB.` +
+    note.textContent = "macOS 27 was built from macOS 26, which is still on the disk" + (last.frees_mb > 0 ? ` and takes ${(last.frees_mb / 1024).toFixed(0)} GB.` : ".") +
       (last.recovery_file ? "" : " It stays: this runtime can't start Recovery without it.");
     btn.disabled = !last.recovery_file;
   } else {
@@ -1149,7 +1154,7 @@ async function checkMacos27() {
   if (last.error) note.textContent += ` (${last.error})`;
 }
 $("remove-macos26").onclick = async () => {
-  if (!await ask("Remove macOS 26?", "Files you kept in macOS 26 are deleted, and you can't start macOS 26 again without reinstalling. " +
+  if (!await ask("Remove macOS 26?", "Files you kept in macOS 26 are deleted, and you can't go back to macOS 26 again without reinstalling. " +
                "macOS 27, its apps and files stay, and so does Recovery.", "Remove macOS 26", true)) return;
   const r = await api("/api/macos27/remove-26", { method: "POST", body: JSON.stringify({ confirm: true }) }).catch(() => null);
   if (!r || !r.ok) { toast((r && r.error) || "Couldn't start removing macOS 26.", "bad"); return; }
@@ -1167,6 +1172,12 @@ async function checkMacos27Build() {
   if (!b) return;
   const last = s && s.last;
   const on26 = last && !last.macos27 && /^26\./.test(last.version || "");
+  showMacosSwitch(b, last);
+  if (b.busy && b.job && b.job !== "build") {
+    row.hidden = true;
+    checkAgain(checkMacos27Build, 5000);
+    return;
+  }
   if (b.busy || b.state === "running") {
     row.hidden = false; btn.hidden = true;
     note.textContent = `Building macOS 27, step ${b.index + 1} of ${b.count}: ${b.label}…` + (b.detail ? ` (${b.detail})` : "") +
@@ -1181,14 +1192,70 @@ async function checkMacos27Build() {
   }
   if (b.state === "failed") {
     row.hidden = false; btn.hidden = false; btn.textContent = "Try again";
-    note.textContent = `The build stopped at "${b.label}": ${b.error} macOS 26 keeps working. Try again carries on from this step.`;
+    note.textContent = `The build stopped at "${b.label}": ${b.error} ` +
+      (b.step === "firstboot" || b.step === "finish" ? (b.on26 ? "" : "Go back to macOS 26 below to keep working meanwhile. ") : "macOS 26 keeps working. ") +
+      "Try again carries on from this step.";
     return;
   }
-  row.hidden = !on26 || state.runtime !== "ready";
+  row.hidden = !on26 || b.on26 || state.runtime !== "ready";
   btn.hidden = false; btn.textContent = "Build macOS 27";
   note.textContent = "Experimental. Builds macOS 27 next to this macOS 26: about 30 GB download, 100 GB free space, a few hours. " +
     "macOS 26 stays until you remove it.";
 }
+// macOS 26 and 27 share the disk: Settings changes which one starts, and WSM checks that it did.
+// Apps of 26 are copied into 27 once by themselves; the button does it again.
+let switchErrorShown = "";
+function showMacosSwitch(b, last) {
+  const row = $("macos-switch-row"), title = $("macos-switch-title"), note = $("macos-switch-note"), btn = $("macos-switch");
+  const switching = b.busy && (b.job === "to26" || b.job === "to27");
+  const is27 = !!(last && last.macos27) && !b.on26;
+  const to = switching ? b.job.slice(2) : b.on26 ? "27" : "26";
+  row.hidden = !(switching || b.on26 || b.can_go_26 || is27);
+  title.textContent = to === "26" ? "Go back to macOS 26" : "Switch to macOS 27";
+  btn.textContent = to === "26" ? "Go back to 26" : "Switch to 27";
+  btn.dataset.to = to;
+  btn.hidden = switching || !(b.on26 || b.can_go_26);
+  btn.disabled = !!b.busy;
+  if (switching) note.textContent = `${b.detail || "Starting macOS"}… This takes a few minutes.`;
+  else if (b.on26) note.textContent = "This Mac runs macOS 26 again. macOS 27, its apps and files are still on the disk.";
+  else if (b.can_go_26) note.textContent = "Faster, and the one to use for Xcode. macOS 27, its apps and files stay, so you can switch again.";
+  else if (last && last.has26) note.textContent = "macOS 26 is on the disk, but this runtime was made before WSM kept its start-up files, so WSM can't start it.";
+  else note.textContent = "macOS 26 was removed from this runtime. Going back needs a new installation of macOS 26.";
+  if (b.job_error && !b.busy) note.textContent += ` (${b.job_error})`;
+  if (b.job_error && !b.busy && b.job_error !== switchErrorShown) toast(b.job_error, "bad");
+  switchErrorShown = b.busy ? "" : b.job_error || "";
+
+  const apps = $("macos27-apps-row"), appsNote = $("macos27-apps-note"), appsBtn = $("macos27-apps");
+  const copying = b.busy && b.job === "apps";
+  apps.hidden = !(copying || (is27 && last.has26));
+  appsBtn.hidden = copying; appsBtn.disabled = !!b.busy;
+  if (copying) appsNote.textContent = "Bringing your apps from macOS 26" + (b.detail ? `: ${b.detail}` : "") + "…";
+  else if (!b.apps) appsNote.textContent = "WSM copies the apps you had in macOS 26, with their settings, once macOS 27 has started.";
+  else if (b.apps.error) appsNote.textContent = `The apps couldn't be copied: ${b.apps.error}`;
+  else {
+    appsNote.textContent = !b.apps.brought && !b.apps.no_room && !b.apps.failed ? "macOS 27 has all the apps you had in macOS 26."
+      : (b.apps.brought === 1 ? "1 app was" : `${b.apps.brought} apps were`) + " copied into macOS 27. You may have to sign in to them again.";
+    if (b.apps.no_room) appsNote.textContent += ` Not enough space for: ${b.apps.no_room}.`;
+    if (b.apps.failed) appsNote.textContent += ` Couldn't be copied: ${b.apps.failed}.`;
+  }
+}
+$("macos-switch").onclick = async () => {
+  const to = $("macos-switch").dataset.to;
+  if (!await (to === "26"
+    ? ask("Go back to macOS 26?", "macOS restarts, so save your work in Mac apps first. Your macOS 26 is as you left it: apps and files you added in macOS 27 stay in macOS 27. " +
+          "Nothing is deleted, and you can switch again here. If macOS 26 doesn't start, WSM goes back to macOS 27 by itself.", "Go back to 26")
+    : ask("Switch to macOS 27?", "macOS restarts, so save your work in Mac apps first. Nothing is deleted, and you can go back here.", "Switch to 27"))) return;
+  const r = await api("/api/macos27/switch", { method: "POST", body: JSON.stringify({ confirm: true, to }) }).catch(() => null);
+  if (!r || !r.ok) { toast((r && r.error) || "Couldn't switch macOS.", "bad"); return; }
+  toast(`Switching to macOS ${to}…`, "ok");
+  checkAgain(checkMacos27Build, 1000);
+};
+$("macos27-apps").onclick = async () => {
+  const r = await api("/api/macos27/apps", { method: "POST" }).catch(() => null);
+  if (!r || !r.ok) { toast((r && r.error) || "Couldn't start copying the apps.", "bad"); return; }
+  toast("Bringing your apps from macOS 26…", "ok");
+  checkAgain(checkMacos27Build, 1000);
+};
 $("macos27-license-link").onclick = (e) => { e.preventDefault(); api("/api/macos27/license", { method: "POST" }).catch(() => null); };
 $("macos27-build").onclick = async () => {
   if (!await ask("Build macOS 27?", "WSM downloads Apple's macOS 27.2 (27 GB) and Liberator inside macOS 26 and builds macOS 27 next to it. " +

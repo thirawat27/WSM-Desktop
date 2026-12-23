@@ -43,6 +43,6 @@ Open **Network**. It says whether Windows or only macOS is offline. Select **Rep
 2. Note the WSM version, the Windows version, the app, and the steps that lead to the problem.
 3. Follow [SUPPORT.md](../SUPPORT.md).
 
-Logs are in the `logs` folder of the WSM folder. `provision.log` is the one for setup.
+Logs are in the `logs` folder of the WSM folder. `wsm.log` is the main one: this PC's details, then every setup stage, warning and error. `provision.log` has more about setup. Each log keeps its previous run as `.1`.
 
 Never share passwords, `runtime\config\guest`, or the macOS disk.

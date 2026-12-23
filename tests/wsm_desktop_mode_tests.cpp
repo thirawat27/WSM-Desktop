@@ -13,6 +13,7 @@ int main() {
     // The marker file; anything unknown (or no file) is WSM's normal app-window mode.
     CHECK(parse_desktop_mode("window\n") == DesktopMode::Window);
     CHECK(parse_desktop_mode("fullscreen\r\n") == DesktopMode::Fullscreen);
+    CHECK(parse_desktop_mode("on\n") == DesktopMode::Window);   // Mac mode of WSM 0.2.9
     CHECK(parse_desktop_mode("off") == DesktopMode::Off);
     CHECK(parse_desktop_mode("") == DesktopMode::Off);
     CHECK(parse_desktop_mode("nonsense") == DesktopMode::Off);

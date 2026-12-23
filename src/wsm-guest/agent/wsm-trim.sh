@@ -71,6 +71,15 @@ if [[ ! -f ~/Library/WSM/scroll-direction-set ]]; then
     /System/Library/PrivateFrameworks/SystemAdministration.framework/Resources/activateSettings -u 2>/dev/null
     mkdir -p ~/Library/WSM && touch ~/Library/WSM/scroll-direction-set
 fi
+# macOS 27: up to 0.2.8 WSM's profile for it (wsm27-tune.sh) switched off services that verify an
+# Apple Account's iCloud data and sign in to the App Store (#261). On again, once; they start with
+# the next sign-in.
+if [[ "$(sw_vers -productVersion)" == 27.* && ! -f ~/Library/WSM/icloud-services-on ]]; then
+    for j in com.apple.SecureBackupDaemon com.apple.amsaccountsd com.apple.syncdefaultsd com.apple.transparencyd com.apple.commerce; do
+        launchctl enable gui/$U/$j 2>/dev/null
+    done
+    mkdir -p ~/Library/WSM && touch ~/Library/WSM/icloud-services-on
+fi
 (( ! FULL_DESKTOP )) && [[ "$1" != "--force" && -f $STAMP && "$(cat $STAMP)" == "$VERSION" ]] && applied && { echo "trim: up to date (v$VERSION)"; exit 0; }
 
 user_jobs=(

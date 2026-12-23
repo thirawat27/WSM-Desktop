@@ -87,6 +87,14 @@ add_executable(wsm_clipboard_tests wsm_clipboard_tests.cpp)
 target_link_libraries(wsm_clipboard_tests PRIVATE wsm-services)
 add_test(NAME wsm_clipboard_tests COMMAND wsm_clipboard_tests)
 
+add_executable(wsm_service_port_tests wsm_service_port_tests.cpp)
+target_include_directories(wsm_service_port_tests PRIVATE ../src/wsm-runtime/include)
+add_test(NAME wsm_service_port_tests COMMAND wsm_service_port_tests)
+
 add_executable(wsm_webdav_tests wsm_webdav_tests.cpp)
 target_link_libraries(wsm_webdav_tests PRIVATE wsm-appman ws2_32)
 add_test(NAME wsm_webdav_tests COMMAND wsm_webdav_tests)
+
+add_executable(wsm_event_log_tests wsm_event_log_tests.cpp)
+target_link_libraries(wsm_event_log_tests PRIVATE wsm-core)
+add_test(NAME wsm_event_log_tests COMMAND wsm_event_log_tests)
