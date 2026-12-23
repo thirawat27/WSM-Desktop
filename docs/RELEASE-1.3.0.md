@@ -36,6 +36,7 @@ This version brings in the work of [WSM 0.2.9](RELEASE-0.2.9.md).
 ## Known limits
 
 - Tested on one Windows 11 x64 PC with macOS 26. A new installation of macOS and everything about macOS 27 were not tried with this version.
+- macOS may occasionally start again instead of powering off when it is shut down. WSM then powers it off itself.
 
 The known limits of [1.2.0](RELEASE-1.2.0.md#known-limits) still apply. QEMU, reims-ctl, reims-util and the GPU kexts are still the unmodified binaries of WSM 0.2.7, the same files as in 1.1.0. Their sources and patches are named in `licenses\qemu-patches` of the installation.
 
